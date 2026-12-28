@@ -12,8 +12,8 @@
 | `scripts/paipan.py` | 排盘引擎：四柱、大运、十神、藏干、纳音、空亡、胎元/命宫/身宫（历法部分用 `lunar_python`）；自实现神煞、十二长生显式表、真太阳时（含 1986–1991 夏令时告警）、时段跨时辰扫描、双向旺衰量化、调候提示 |
 | `scripts/liunian.py` | 流年作用关系：岁运并临、天克地冲、空亡填实/冲空、三会/三合/三刑/伏吟/自刑，按 `[极强]/[强]/[辅]` 分级 |
 | `scripts/render_txt.py` | 纯文本排盘骨架报告生成器 |
-| `scripts/render_html.py` | 离线单页 HTML 看板与完整报告生成器（零外部依赖）：不传 `--analysis` 出硬数据三表看板；传 `--analysis <json>` 拼出硬排盘三表 + 六大软判断板块的完整报告，内置目录跳转、表格语义、「大字高对比度」开关、「一键复制纯文本」与「打印/存PDF」 |
-| `references/html_analysis_schema.json` | `render_html.py --analysis` 的软判断 JSON 结构模板（定性总览、分项推演、历史校验、预测与防护清单、合盘对照、日常补益） |
+| `scripts/render_html.py` | 离线单页 HTML 看板与完整报告生成器（零外部依赖）：不传 `--analysis` 出硬数据三表看板；传 `--analysis <json>` 拼出硬排盘三表 + 六大软判断板块的完整报告，按四个标签页分层（一眼看懂 / 未来节奏 / 生活与合盘 / 对账与原盘），标准 WAI-ARIA 标签页（键盘左右键切换与读屏播报），内置深色模式切换、「一键复制纯文本」与「打印/存PDF」 |
+| `references/html_analysis_schema.json` | `render_html.py --analysis` 的软判断 JSON 结构模板（大白话总览与当前阶段、八步大运曲线标签、分项推演、历史校验、预测与防护清单、合盘对照、日常补益） |
 | `scripts/selftest.py` | 验收闸门：13 组自检，改了 `scripts/` 必须跑，退出码 0 才可用 |
 | `references/规则手册.md` | 干支、合冲刑害、十神、长生、神煞等硬规则与查表 |
 | `references/判断方法论.md` | 旺衰、格局、用神、调候、应期与「事件类型优先」核对路径 |

@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-子平八字离线单页 HTML 看板与完整报告生成器  render_html.py
-==========================================================
+子平八字离线单页 HTML 看板与完整可视化报告生成器  render_html.py
+================================================================
 严格复用 paipan.py 与 liunian.py 的计算结果（单一事实源，零重复算法、零外部资源）。
-支持两种模式：
-  1. 基础硬数据看板（不传 --analysis）：四柱排盘 + 8步大运 + 多年分级流年。
-  2. 完整可视化报告（传入 --analysis report.json）：在硬数据三表之外，
-     注入定性总览、分项推演卡片（收益/代价/触发条件）、历史验证对账表、
-     未来可证伪预测与可勾选防护清单、合盘/家人对照、日常趋避补益。
+视觉与交互架构：
+  - 现代东方杂志风：温润宣纸底色 + 墨黛主色 + 朱砂点缀，高留白、强层次。
+  - 4 标签页架构（完整报告模式）：
+      Tab 1 一眼看懂：大白话总论 + 寒暖喜忌能量卡 + 8步大运竖向阶梯图
+      Tab 2 未来节奏：红绿灯年份卡片 + 可勾选行动/防坑清单（本地记忆勾选）
+      Tab 3 生活与合盘：手风琴场景卡片（性格/赚钱/感情/父母/朋友/健康）+ 家人合盘 + 日常补益
+      Tab 4 对账与原盘：历史校验卡片 + 4列卡牌式四柱排盘（手机零截断）+ 8步大运 + 流年速览
+  - 屏幕阅读器友好：标准 WAI-ARIA tablist/tabpanel、语义化标题与表格、一键复制纯文本。
 
 用法示例:
   python -X utf8 render_html.py --date 1992-05-20 --time 10:30 --place 北京 --sex 1 --name 示例男命 --years 2025-2038 --out demo.html
@@ -33,11 +36,11 @@ from liunian import analyze, calc_shishen
 
 
 WX_COLORS = {
-    "木": "#2f7d4a",
-    "火": "#c94a38",
-    "土": "#a67536",
-    "金": "#7a869a",
-    "水": "#2a6ea6",
+    "木": "#26735a",
+    "火": "#b83b2a",
+    "土": "#a87432",
+    "金": "#64748b",
+    "水": "#255d8a",
 }
 
 
@@ -65,18 +68,13 @@ def _badge_class(rel_text):
 
 def _render_badges(relations):
     if not relations:
-        return '<span class="muted">无明显冲合</span>'
-    parts = []
-    for r in relations:
-        cls = _badge_class(r)
-        parts.append(f'<span class="badge {cls}">{_esc(r)}</span>')
-    return " ".join(parts)
+        return '<span class="muted">平稳无大冲合</span>'
+    return " ".join(f'<span class="badge {_badge_class(r)}">{_esc(r)}</span>' for r in relations)
 
 
-def _wx_pill(ch, is_gan=True):
+def _wx_char(ch, is_gan=True):
     wx = WX_GAN[ch] if is_gan else WX_ZHI[ch]
-    color = WX_COLORS[wx]
-    return f'<span class="gz-char" style="color:{color}">{_esc(ch)}</span>'
+    return f'<span class="gz-char" style="color:{WX_COLORS[wx]}">{_esc(ch)}</span>'
 
 
 def _acc_badge(acc):
@@ -94,259 +92,112 @@ def _acc_badge(acc):
     return f'<span class="acc-pill {cls}">{_esc(t or "待核对")}</span>'
 
 
-def _render_tags(items, cls_name):
-    if not items:
-        return '<span class="muted">无</span>'
-    return "".join(f'<span class="elem-pill {cls_name}">{_esc(x)}</span>' for x in items)
+def _auto_dayun_scores(dy_list, rigan, total, tiaohou):
+    wx_r = WX_GAN[rigan]
+    gen_map = {"木": "水", "火": "木", "土": "火", "金": "土", "水": "金"}
+    ctrl_map = {"木": "金", "火": "水", "土": "木", "金": "火", "水": "土"}
+    need_wx = set()
+    if tiaohou["season"] == "冬季":
+        need_wx.add("火")
+    elif tiaohou["season"] == "夏季":
+        need_wx.add("水")
+    if total <= 0:
+        need_wx.add(wx_r)
+        need_wx.add(gen_map[wx_r])
+    else:
+        need_wx.add(ctrl_map[wx_r])
+
+    out = []
+    for dy in dy_list:
+        gz = dy.getGanZhi()
+        w1, w2 = WX_GAN[gz[0]], WX_ZHI[gz[1]]
+        sc = 54 + (16 if w1 in need_wx else -8) + (22 if w2 in need_wx else -10)
+        sc = max(24, min(94, sc))
+        tag = "顺风上坡" if sc >= 75 else ("平稳蓄力" if sc >= 52 else "磨合承压")
+        out.append({"gz": gz, "score": sc, "tag": tag})
+    return out
 
 
-def _render_analysis_sections(analysis):
-    """将软判断 JSON 渲染为结构化 HTML 区块，同时返回目录锚点列表。"""
-    if not analysis or not isinstance(analysis, dict):
-        return "", []
+def _render_dayun_ladder(dy_list, cur_year, curve_cfg, rigan, total, tiaohou):
+    """竖向人生阶梯能量图：手机与电脑都清晰锐利，零蚂蚁字，读屏按列表顺畅播报。"""
+    auto_data = _auto_dayun_scores(dy_list, rigan, total, tiaohou)
+    cfg_map = {}
+    if isinstance(curve_cfg, list):
+        for item in curve_cfg:
+            if isinstance(item, dict) and item.get("gz"):
+                cfg_map[item["gz"]] = item
 
-    sections = []
-    nav_items = []
+    rows = []
+    for idx, dy in enumerate(dy_list):
+        gz = dy.getGanZhi()
+        sy, ey, age = dy.getStartYear(), dy.getEndYear(), dy.getStartAge()
+        base = auto_data[idx]
+        custom = cfg_map.get(gz, {})
+        sc = max(18, min(98, int(custom.get("score", base["score"]))))
+        tag = str(custom.get("tag", base["tag"]))
+        is_cur = (sy <= cur_year <= ey)
 
-    # 1. 命局定性总览
-    summary = analysis.get("summary")
-    if isinstance(summary, dict) and summary:
-        nav_items.append(("sec-summary", "定性总览"))
-        headline = summary.get("headline", "")
-        strength = summary.get("strength", "")
-        pattern = summary.get("pattern", "")
-        favorable = summary.get("favorable", [])
-        unfavorable = summary.get("unfavorable", [])
-        neutral = summary.get("neutral", [])
-        points = summary.get("points", [])
+        bar_cls = "bar-high" if sc >= 72 else ("bar-mid" if sc >= 50 else "bar-low")
+        row_cls = "ladder-row is-current" if is_cur else "ladder-row"
+        cur_badge = '<span class="cur-chip">当前在这里</span>' if is_cur else ""
 
-        pts_html = "".join(f"<li>{_esc(p)}</li>" for p in points) if points else ""
-        sections.append(f"""
-  <section class="card soft-card" id="sec-summary" aria-labelledby="h-summary">
-    <div class="section-head">
-      <h2 id="h-summary">定性总览 · 命局底色与喜忌</h2>
-      <span class="soft-tag">软判断 · 综合定性</span>
-    </div>
-    {f'<p class="lead-quote">{_esc(headline)}</p>' if headline else ''}
-    <div class="summary-grid">
-      <div class="summary-box">
-        <div class="sum-k">定性身强弱</div>
-        <div class="sum-v">{_esc(strength or "待定")}</div>
+        rows.append(
+            f'<li class="{row_cls}">'
+            f'<div class="lad-left">'
+            f'<span class="lad-age">{age}岁起</span>'
+            f'<span class="lad-yr">{sy}–{ey} · {_esc(gz)}</span>'
+            f'</div>'
+            f'<div class="lad-mid">'
+            f'<div class="lad-bar-bg" aria-hidden="true"><div class="lad-bar-fill {bar_cls}" style="width:{sc}%"></div></div>'
+            f'</div>'
+            f'<div class="lad-right">'
+            f'<span class="lad-tag">{_esc(tag)}</span>{cur_badge}'
+            f'</div>'
+            f'</li>'
+        )
+    return f'<ol class="ladder-list" aria-label="人生八步大运走势阶梯">{"".join(rows)}</ol>'
+
+
+def _render_climate_card(tiaohou, summary):
+    """用直观的「寒暖与能量配比」替代容易误导的五行计数条。"""
+    season = tiaohou.get("season", "")
+    climate = tiaohou.get("climate", "")
+    if season == "冬季":
+        pos_pct, temp_lbl, temp_desc = 18, "偏寒湿", "生于冬季，底层寒气偏重，核心是「升温暖局 + 稳住底盘」"
+    elif season == "夏季":
+        pos_pct, temp_lbl, temp_desc = 82, "偏炎燥", "生于夏季，底层火土偏燥，核心是「降温润局 + 留住清气」"
+    elif season == "秋季":
+        pos_pct, temp_lbl, temp_desc = 36, "偏秋凉", "生于秋季，气候微凉肃杀，重在寒暖微调与力量平衡"
+    else:
+        pos_pct, temp_lbl, temp_desc = 52, "温和", "气候相对平和，重在扶抑与格局流通"
+
+    fav = summary.get("favorable", []) if isinstance(summary, dict) else []
+    unfav = summary.get("unfavorable", []) if isinstance(summary, dict) else []
+    fav_li = "".join(f"<li>{_esc(x)}</li>" for x in fav)
+    unfav_li = "".join(f"<li>{_esc(x)}</li>" for x in unfav)
+
+    return f"""
+    <div class="climate-box">
+      <div class="climate-top">
+        <span class="climate-title">先天寒暖底色 · {_esc(temp_lbl)}</span>
+        <span class="climate-sub">{_esc(climate)}</span>
       </div>
-      <div class="summary-box">
-        <div class="sum-k">格局口径</div>
-        <div class="sum-v">{_esc(pattern or "待定")}</div>
+      <div class="thermo-track" aria-hidden="true">
+        <div class="thermo-dot" style="left:{pos_pct}%"></div>
       </div>
-      <div class="summary-box">
-        <div class="sum-k">喜用神</div>
-        <div class="sum-v">{_render_tags(favorable, "elem-good")}</div>
+      <div class="thermo-scale" aria-hidden="true"><span>寒湿</span><span>平和</span><span>炎燥</span></div>
+      <p class="climate-desc">{_esc(temp_desc)}</p>
+      <div class="energy-duo">
+        <div class="energy-card energy-good">
+          <div class="energy-k">多靠近 · 最补你的能量</div>
+          <ul>{fav_li or "<li>见下方专业调候提示</li>"}</ul>
+        </div>
+        <div class="energy-card energy-bad">
+          <div class="energy-k">要防着 · 最消耗你的能量</div>
+          <ul>{unfav_li or "<li>见下方专业旺衰分析</li>"}</ul>
+        </div>
       </div>
-      <div class="summary-box">
-        <div class="sum-k">忌神</div>
-        <div class="sum-v">{_render_tags(unfavorable, "elem-bad")}</div>
-      </div>
-      {f'<div class="summary-box"><div class="sum-k">中性/看配合</div><div class="sum-v">{_render_tags(neutral, "elem-mid")}</div></div>' if neutral else ''}
-    </div>
-    {f'<ul class="plain-list">{pts_html}</ul>' if pts_html else ''}
-  </section>""")
-
-    # 2. 分项推演卡片（性格、事业财运、婚姻、健康、六亲、子女晚年等）
-    dims = analysis.get("dimensions")
-    if isinstance(dims, list) and dims:
-        nav_items.append(("sec-dimensions", "分项推演"))
-        cards = []
-        for item in dims:
-            if not isinstance(item, dict):
-                continue
-            title = item.get("title", "分项")
-            basis = item.get("basis", "")
-            plain = item.get("plain", "")
-            gain = item.get("gain", "")
-            risk = item.get("risk", "")
-            trigger = item.get("trigger", "")
-            cards.append(f"""
-      <article class="dim-card">
-        <h3>{_esc(title)}</h3>
-        {f'<p class="dim-basis"><span class="meta-label">命理依据</span>{_esc(basis)}</p>' if basis else ''}
-        {f'<p class="dim-plain">{_esc(plain)}</p>' if plain else ''}
-        <div class="tri-grid">
-          {f'<div class="tri-box tri-gain"><div class="tri-k">收益</div><div class="tri-v">{_esc(gain)}</div></div>' if gain else ''}
-          {f'<div class="tri-box tri-risk"><div class="tri-k">代价 / 风险</div><div class="tri-v">{_esc(risk)}</div></div>' if risk else ''}
-          {f'<div class="tri-box tri-trig"><div class="tri-k">触发条件</div><div class="tri-v">{_esc(trigger)}</div></div>' if trigger else ''}
-        </div>
-      </article>""")
-        sections.append(f"""
-  <section class="card soft-card" id="sec-dimensions" aria-labelledby="h-dimensions">
-    <div class="section-head">
-      <h2 id="h-dimensions">分项推演 · 性格、事业、感情、健康与六亲</h2>
-      <span class="soft-tag">常态倾向 · 机制拆解</span>
-    </div>
-    <div class="dim-grid">{"".join(cards)}</div>
-  </section>""")
-
-    # 3. 历史事件校验对账表
-    vals = analysis.get("validations")
-    if isinstance(vals, list) and vals:
-        nav_items.append(("sec-validations", "历史校验"))
-        v_rows = []
-        for v in vals:
-            if not isinstance(v, dict):
-                continue
-            v_rows.append(
-                f"<tr>"
-                f'<td class="nowrap"><strong>{_esc(v.get("year", ""))}</strong></td>'
-                f'<td class="nowrap">{_esc(v.get("pillar", ""))}</td>'
-                f'<td>{_esc(v.get("signal", ""))}</td>'
-                f'<td class="nowrap">{_esc(v.get("event_type", ""))}</td>'
-                f'<td>{_esc(v.get("actual", ""))}</td>'
-                f'<td class="nowrap">{_acc_badge(v.get("accuracy", ""))}</td>'
-                f'<td>{_esc(v.get("note", ""))}</td>'
-                f"</tr>"
-            )
-        sections.append(f"""
-  <section class="card soft-card" id="sec-validations" aria-labelledby="h-validations">
-    <div class="section-head">
-      <h2 id="h-validations">历史事件校验对账（事后解读）</h2>
-      <span class="soft-tag">对上说对上 · 弱信号直认</span>
-    </div>
-    <p class="sec-desc">已发生事件拿来核对盘面属于事后解读，主要用来识别命盘对哪类信号最敏感，不能等同于提前全中。</p>
-    <div class="table-wrap">
-      <table>
-        <caption class="sr-only">历史事件校验对账表</caption>
-        <thead>
-          <tr>
-            <th scope="col">年份</th>
-            <th scope="col">大运 / 流年</th>
-            <th scope="col">引擎信号</th>
-            <th scope="col">事件类型</th>
-            <th scope="col">实际发生</th>
-            <th scope="col">核对分级</th>
-            <th scope="col">说明</th>
-          </tr>
-        </thead>
-        <tbody>{"".join(v_rows)}</tbody>
-      </table>
-    </div>
-  </section>""")
-
-    # 4. 未来可证伪预测与可勾选防护清单
-    forecasts = analysis.get("forecasts")
-    if isinstance(forecasts, list) and forecasts:
-        nav_items.append(("sec-forecasts", "未来预测与防护"))
-        f_cards = []
-        for idx, fc in enumerate(forecasts, 1):
-            if not isinstance(fc, dict):
-                continue
-            yr = fc.get("year", "")
-            title = fc.get("title", "")
-            level = fc.get("level", "")
-            main_type = fc.get("main_type", "")
-            nature = fc.get("nature", "")
-            candidates = fc.get("candidates", "")
-            confidence = fc.get("confidence", "")
-            falsification = fc.get("falsification", "")
-            checklist = fc.get("checklist", [])
-
-            lvl_cls = "lvl-warn" if any(k in str(level) for k in ("防守", "高危", "大考", "预警")) else (
-                "lvl-good" if any(k in str(level) for k in ("利好", "推进", "顺")) else "lvl-mid"
-            )
-            chk_html = ""
-            if checklist:
-                chk_items = []
-                for j, c_txt in enumerate(checklist, 1):
-                    cid = f"chk-{idx}-{j}"
-                    chk_items.append(
-                        f'<li class="chk-item">'
-                        f'<input type="checkbox" id="{cid}">'
-                        f'<label for="{cid}">{_esc(c_txt)}</label>'
-                        f"</li>"
-                    )
-                chk_html = f'<div class="chk-box"><div class="chk-title">可执行防护 / 行动清单</div><ul class="chk-list">{"".join(chk_items)}</ul></div>'
-
-            f_cards.append(f"""
-      <article class="fc-card">
-        <div class="fc-head">
-          <h3>{_esc(yr)} · {_esc(title)}</h3>
-          {f'<span class="lvl-pill {lvl_cls}">{_esc(level)}</span>' if level else ''}
-        </div>
-        <dl class="fc-dl">
-          {f'<dt>主类型</dt><dd>{_esc(main_type)}</dd>' if main_type else ''}
-          {f'<dt>变化性质</dt><dd>{_esc(nature)}</dd>' if nature else ''}
-          {f'<dt>候选排序</dt><dd>{_esc(candidates)}</dd>' if candidates else ''}
-          {f'<dt>把握度</dt><dd>{_esc(confidence)}</dd>' if confidence else ''}
-          {f'<dt>反证条件</dt><dd class="falsify">{_esc(falsification)}</dd>' if falsification else ''}
-        </dl>
-        {chk_html}
-      </article>""")
-        sections.append(f"""
-  <section class="card soft-card" id="sec-forecasts" aria-labelledby="h-forecasts">
-    <div class="section-head">
-      <h2 id="h-forecasts">未来可证伪预测与防护清单</h2>
-      <span class="soft-tag">提前留证 · 到期复盘</span>
-    </div>
-    <div class="fc-grid">{"".join(f_cards)}</div>
-  </section>""")
-
-    # 5. 合盘与家人对照
-    rels = analysis.get("relations")
-    if isinstance(rels, list) and rels:
-        nav_items.append(("sec-relations", "合盘与家人"))
-        r_cards = []
-        for rl in rels:
-            if not isinstance(rl, dict):
-                continue
-            person = rl.get("person", "")
-            pillars_str = rl.get("pillars", "")
-            syn = rl.get("synergy", [])
-            fric = rl.get("friction", [])
-            adv = rl.get("advice", "")
-            syn_li = "".join(f"<li>{_esc(x)}</li>" for x in syn)
-            fric_li = "".join(f"<li>{_esc(x)}</li>" for x in fric)
-            r_cards.append(f"""
-      <article class="rel-card">
-        <div class="rel-head">
-          <h3>{_esc(person)}</h3>
-          {f'<span class="rel-pillars">{_esc(pillars_str)}</span>' if pillars_str else ''}
-        </div>
-        <div class="rel-cols">
-          {f'<div class="rel-col rel-good"><h4>契合与互补</h4><ul>{syn_li}</ul></div>' if syn_li else ''}
-          {f'<div class="rel-col rel-warn"><h4>磨合与注意点</h4><ul>{fric_li}</ul></div>' if fric_li else ''}
-        </div>
-        {f'<p class="rel-adv"><strong>相处与分工建议：</strong>{_esc(adv)}</p>' if adv else ''}
-      </article>""")
-        sections.append(f"""
-  <section class="card soft-card" id="sec-relations" aria-labelledby="h-relations">
-    <div class="section-head">
-      <h2 id="h-relations">合盘与家人对照</h2>
-      <span class="soft-tag">多盘协同 · 趋利避害</span>
-    </div>
-    <div class="rel-grid">{"".join(r_cards)}</div>
-  </section>""")
-
-    # 6. 趋避与日常补益
-    rems = analysis.get("remedies")
-    if isinstance(rems, list) and rems:
-        nav_items.append(("sec-remedies", "日常补益与趋避"))
-        rem_cards = []
-        for rm in rems:
-            if not isinstance(rm, dict):
-                continue
-            cat = rm.get("category", "")
-            items = rm.get("items", [])
-            li = "".join(f"<li>{_esc(x)}</li>" for x in items)
-            rem_cards.append(
-                f'<div class="rem-box"><h3>{_esc(cat)}</h3><ul>{li}</ul></div>'
-            )
-        sections.append(f"""
-  <section class="card soft-card" id="sec-remedies" aria-labelledby="h-remedies">
-    <div class="section-head">
-      <h2 id="h-remedies">日常补益与趋避落地</h2>
-      <span class="soft-tag">依用神落地</span>
-    </div>
-    <div class="rem-grid">{"".join(rem_cards)}</div>
-  </section>""")
-
-    return "".join(sections), nav_items
+    </div>"""
 
 
 def build_html(
@@ -387,79 +238,27 @@ def build_html(
     ec = res["ec"]
     lunar = res["lunar"]
     rigan = gans[2]
-
     max_wx = max(wx_cnt.values()) or 1
 
     # 神煞
     ss_map = shensha(rigan, zhis[2], zhis[0], zhis)
     ss_html = "".join(
-        f'<span class="ss-item"><strong>{_esc(k)}</strong>：{_esc("、".join(v))}</span>'
+        f'<span class="ss-chip"><strong>{_esc(k)}</strong>：{_esc("、".join(v))}</span>'
         for k, v in ss_map.items()
     ) or '<span class="muted">无常用神煞</span>'
 
-    # 旺衰条（范围映射 -60 ~ +80 到 0% ~ 100%）
     verdict = "偏旺" if total > 15 else ("偏弱" if total < -15 else "中和")
     verdict_cls = "tag-strong" if total > 15 else ("tag-weak" if total < -15 else "tag-mid")
-    pct = max(2.0, min(98.0, (total + 60.0) / 140.0 * 100.0))
-    zero_pct = 60.0 / 140.0 * 100.0
 
-    # 大运与交运日期
+    # 大运
     yun = ec.getYun(sex)
     start_solar = yun.getStartSolar()
     qiyun_str = f"{yun.getStartYear()}年{yun.getStartMonth()}月{yun.getStartDay()}天（首次交运 {start_solar.toYmd()}）"
     qiyun_month = start_solar.getMonth()
     dy_list = yun.getDaYun()[1:9]
     cur_year = datetime.date.today().year
-
-    if years is None:
-        y_start, y_end = cur_year - 1, cur_year + 12
-    else:
-        y_start, y_end = years
-
+    y_start, y_end = (cur_year - 1, cur_year + 12) if years is None else years
     birth_solar_year = res["calc_dt"].year
-
-    # Table 1: 四柱排盘表
-    col_names = ["年柱", "月柱", "日柱", "时柱"]
-    pillar_rows = []
-    for i in range(4):
-        cg_pairs = " / ".join(f"{g}({s})" for g, s in zip(canggan[i], ss_zhi[i]))
-        role_tag = '<span class="day-badge">日主</span>' if i == 2 else _esc(shishen[i])
-        pillar_rows.append(
-            f"<tr>"
-            f'<th scope="row">{col_names[i]}</th>'
-            f'<td class="gz-cell">{_wx_pill(gans[i], True)}{_wx_pill(zhis[i], False)}</td>'
-            f"<td>{role_tag}</td>"
-            f"<td>{_esc(cg_pairs)}</td>"
-            f"<td>{_esc(nayin[i])}</td>"
-            f"<td>{_esc(dishi[i])}</td>"
-            f"<td>{_esc(xunkong[i])}</td>"
-            f"</tr>"
-        )
-
-    # Table 2: 大运总览表
-    dy_rows = []
-    for idx, dy in enumerate(dy_list, 1):
-        sy_dy = dy.getStartYear()
-        ey_dy = dy.getEndYear()
-        age_dy = dy.getStartAge()
-        gz_dy = dy.getGanZhi()
-        ss_dy = calc_shishen(rigan, gz_dy[0])
-        dy_rel = analyze(pillars, None, gz_dy, quiet=True, xunkong=day_xunkong)["relations"]
-        dy_rel_clean = [r.replace("流年", "大运") for r in dy_rel]
-        is_cur_dy = (sy_dy <= cur_year <= ey_dy)
-        tr_cls = ' class="row-current"' if is_cur_dy else ""
-        cur_pill = ' <span class="now-pill">当前</span>' if is_cur_dy else ""
-        span_str = f"{sy_dy}.{qiyun_month:02d} – {ey_dy + 1}.{qiyun_month:02d}"
-        dy_rows.append(
-            f"<tr{tr_cls}>"
-            f"<td>{idx}</td>"
-            f'<td class="nowrap">{_esc(span_str)}{cur_pill}</td>'
-            f'<td class="nowrap">{age_dy}岁起</td>'
-            f'<td class="gz-cell nowrap">{_wx_pill(gz_dy[0], True)}{_wx_pill(gz_dy[1], False)}</td>'
-            f'<td class="nowrap">{_esc(ss_dy)}</td>'
-            f'<td class="rel-cell">{_render_badges(dy_rel_clean)}</td>'
-            f"</tr>"
-        )
 
     def _active_dy_for(year):
         for dy in dy_list:
@@ -467,48 +266,91 @@ def build_html(
                 return dy.getGanZhi()
         return None
 
-    # Table 3: 流年速览表
-    ln_rows = []
+    # 表一 · 四柱排盘：4列卡牌式（电脑4列、手机2x2，零横向截断！）
+    col_names = ["年柱", "月柱", "日柱", "时柱"]
+    col_roles = ["祖上 / 少年", "父母 / 门户", "自身 / 配偶", "子女 / 晚年"]
+    pillar_cards = []
+    for i in range(4):
+        cg_pairs = " · ".join(f"{g}({s})" for g, s in zip(canggan[i], ss_zhi[i]))
+        role_tag = '<span class="day-badge">日主</span>' if i == 2 else f'<span class="ss-top">{_esc(shishen[i])}</span>'
+        card_cls = "pillar-card is-day" if i == 2 else "pillar-card"
+        pillar_cards.append(
+            f'<div class="{card_cls}">'
+            f'<div class="pc-head"><span class="pc-name">{col_names[i]}</span><span class="pc-sub">{col_roles[i]}</span></div>'
+            f'<div class="pc-ss">{role_tag}</div>'
+            f'<div class="pc-gz">{_wx_char(gans[i], True)}{_wx_char(zhis[i], False)}</div>'
+            f'<dl class="pc-meta">'
+            f'<dt>藏干</dt><dd>{_esc(cg_pairs)}</dd>'
+            f'<dt>纳音</dt><dd>{_esc(nayin[i])}</dd>'
+            f'<dt>星运</dt><dd>{_esc(dishi[i])}</dd>'
+            f'<dt>空亡</dt><dd>{_esc(xunkong[i])}</dd>'
+            f'</dl>'
+            f'</div>'
+        )
+
+    # 表二 · 大运总览（响应式精简卡片行，手机电脑都清晰）
+    dy_cards = []
+    for idx, dy in enumerate(dy_list, 1):
+        sy_dy, ey_dy, age_dy, gz_dy = dy.getStartYear(), dy.getEndYear(), dy.getStartAge(), dy.getGanZhi()
+        ss_dy = calc_shishen(rigan, gz_dy[0])
+        dy_rel = [r.replace("流年", "大运") for r in analyze(pillars, None, gz_dy, quiet=True, xunkong=day_xunkong)["relations"]]
+        is_cur_dy = (sy_dy <= cur_year <= ey_dy)
+        cls = "dy-item is-current" if is_cur_dy else "dy-item"
+        cur_pill = '<span class="now-pill">当前</span>' if is_cur_dy else ""
+        dy_cards.append(
+            f'<div class="{cls}">'
+            f'<div class="dy-main">'
+            f'<span class="dy-idx">第{idx}步</span>'
+            f'<span class="dy-gz">{_wx_char(gz_dy[0], True)}{_wx_char(gz_dy[1], False)}</span>'
+            f'<span class="dy-ss">{_esc(ss_dy)}</span>'
+            f'<span class="dy-span">{age_dy}岁起（{sy_dy}.{qiyun_month:02d}–{ey_dy + 1}.{qiyun_month:02d}）{cur_pill}</span>'
+            f'</div>'
+            f'<div class="dy-rels">{_render_badges(dy_rel)}</div>'
+            f'</div>'
+        )
+
+    # 表三 · 流年速览（响应式精简流年行）
+    ln_cards = []
     for yr in range(y_start, y_end + 1):
         n60 = (yr - 4) % 60
         ln_gz = GAN[n60 % 10] + ZHI[n60 % 12]
         act_dy = _active_dy_for(yr)
         a = analyze(pillars, act_dy, ln_gz, quiet=True, xunkong=day_xunkong)
         is_cur_y = (yr == cur_year)
-        tr_cls = ' class="row-current"' if is_cur_y else ""
-        now_mark = ' <span class="now-pill">今年</span>' if is_cur_y else ""
+        cls = "ln-item is-current" if is_cur_y else "ln-item"
+        now_mark = '<span class="now-pill">今年</span>' if is_cur_y else ""
         zhou_age = yr - birth_solar_year
-        xu_age = zhou_age + 1
-        age_str = f"{zhou_age}周 / {xu_age}虚" if zhou_age >= 0 else "—"
-        ln_rows.append(
-            f"<tr{tr_cls}>"
-            f'<th scope="row" class="nowrap">{yr}{now_mark}</th>'
-            f'<td class="nowrap muted">{age_str}</td>'
-            f'<td class="nowrap">{_esc(act_dy or "—")}</td>'
-            f'<td class="gz-cell nowrap">{_wx_pill(ln_gz[0], True)}{_wx_pill(ln_gz[1], False)}</td>'
-            f'<td class="nowrap">{_esc(a["shishen"])}</td>'
-            f'<td class="rel-cell">{_render_badges(a["relations"])}</td>'
-            f"</tr>"
+        age_str = f"{zhou_age}周岁" if zhou_age >= 0 else ""
+        ln_cards.append(
+            f'<div class="{cls}">'
+            f'<div class="ln-main">'
+            f'<strong class="ln-yr">{yr}年{now_mark}</strong>'
+            f'<span class="ln-gz">{_wx_char(ln_gz[0], True)}{_wx_char(ln_gz[1], False)}</span>'
+            f'<span class="ln-ss">{_esc(a["shishen"])}</span>'
+            f'<span class="ln-meta muted">{_esc(age_str)} · 大运 {_esc(act_dy or "—")}</span>'
+            f'</div>'
+            f'<div class="ln-rels">{_render_badges(a["relations"])}</div>'
+            f'</div>'
         )
 
-    # 五行柱状条
+    # 五行计数条（附带清晰防误导提示）
     wx_bars = []
     for w in ("木", "火", "土", "金", "水"):
         c = wx_cnt[w]
         w_pct = (c / max_wx) * 100.0 if c > 0 else 0.0
-        zero_note = ' <span class="wx-miss">缺</span>' if c == 0 else ""
+        zero_note = ' <span class="wx-zero">0个</span>' if c == 0 else f' <span>{c}个</span>'
         wx_bars.append(
             f'<div class="wx-row">'
             f'<span class="wx-label" style="color:{WX_COLORS[w]}">{w}</span>'
             f'<div class="wx-track" aria-hidden="true"><div class="wx-fill" style="width:{w_pct:.1f}%;background:{WX_COLORS[w]}"></div></div>'
-            f'<span class="wx-val">{c}{zero_note}</span>'
-            f"</div>"
+            f'<span class="wx-val">{zero_note}</span>'
+            f'</div>'
         )
 
     sex_str = "男" if sex == 1 else "女"
     sect_str = "子初换日 (sect=1)" if sect == 1 else "子正换日 (sect=2)"
     loc_str = f"{place}（东经 {lon_used:.2f}°）" if (place and lon_used is not None) else (
-        f"东经 {lon_used:.2f}°" if lon_used is not None else (place or "未提供（未做真太阳时校正）")
+        f"东经 {lon_used:.2f}°" if lon_used is not None else (place or "未提供")
     )
     solar_in_str = f"{y}-{abs(mo):02d}-{d:02d} {hh:02d}:{mi:02d}" + (
         "（农历闰月）" if (is_lunar and leap) else ("（农历）" if is_lunar else "（公历）")
@@ -518,23 +360,268 @@ def build_html(
     gen_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
     dst_banner = (
-        '<div class="alert-dst" role="alert"><strong>夏令时告警：</strong>该日期处于中国夏令时期间（1986–1991），若按当时钟表时间记录，请加上 <code>--dst</code> / <code>dst=True</code> 重新排盘。</div>'
+        '<div class="alert-dst" role="alert"><strong>夏令时告警：</strong>该日期处于中国夏令时期间（1986–1991），若按当时钟表时间记录，请加上 <code>--dst</code> 重新排盘。</div>'
         if dst_warning else ""
     )
-    th_priority_cls = "th-high" if tiaohou["season"] in ("冬季", "夏季") else "th-low"
 
-    # 软判断扩展模块
-    soft_html, soft_nav = _render_analysis_sections(analysis)
-    is_full_report = bool(soft_html)
-    page_title_prefix = "子平八字完整报告" if is_full_report else "子平八字排盘看板"
+    is_full = isinstance(analysis, dict) and bool(analysis)
+    page_title_prefix = "子平八字完整报告" if is_full else "子平八字排盘看板"
+    summary = (analysis.get("summary") or {}) if is_full else {}
+    ladder_html = _render_dayun_ladder(
+        dy_list, cur_year,
+        curve_cfg=(analysis.get("dayun_curve") if is_full else None),
+        rigan=rigan, total=total, tiaohou=tiaohou,
+    )
 
-    nav_links = [
-        ("sec-meta", "基础信息"),
-        ("sec-pillars", "四柱排盘"),
-        ("sec-dayun", "8步大运"),
-        ("sec-liunian", "流年速览"),
-    ] + soft_nav
-    nav_html = "".join(f'<a href="#{aid}">{_esc(lbl)}</a>' for aid, lbl in nav_links)
+    # 顶部4枚四柱印章
+    seal_pills = "".join(
+        f'<span class="seal-pill"><small>{col_names[i][0]}</small>{_esc(pillars[i])}</span>'
+        for i in range(4)
+    )
+
+    # 专业排盘原数据区块（两个模式共用）
+    pro_raw_html = f"""
+    <section class="panel-card" aria-labelledby="h-pillars">
+      <div class="sec-top">
+        <h2 id="h-pillars">表一 · 四柱排盘</h2>
+        <span class="chip-hard">引擎实算 · 硬数据</span>
+      </div>
+      <div class="pillar-grid">{"".join(pillar_cards)}</div>
+      <div class="meta-strip">
+        <span><strong>起运：</strong>{_esc(qiyun_str)}</span>
+        <span><strong>农历：</strong>{_esc(lunar.toString())}（生肖{_esc(lunar.getYearShengXiao())}）</span>
+        <span><strong>胎/命/身：</strong>{_esc(ec.getTaiYuan())} / {_esc(ec.getMingGong())} / {_esc(ec.getShenGong())}</span>
+        <span><strong>口径：</strong>{_esc(sect_str)}</span>
+      </div>
+      <div class="tiaohou-line"><strong>调候提示：</strong>{_esc(tiaohou["note"])}</div>
+      <div class="ss-line"><span class="muted">神煞（辅助）：</span>{ss_html}</div>
+      <p class="tiny-note">注：{_esc(SHENSHA_NOTE)}</p>
+
+      <details class="fold-pro">
+        <summary>展开查看：真太阳时校算、双向旺衰量化明细（{total:+.1f} · {verdict}）与 8 字五行个数</summary>
+        <div class="fold-body">
+          <div class="fold-grid">
+            <div>
+              <h3>真太阳时与旺衰参考拆解</h3>
+              <ul class="compact-ul">{notes_html}{ws_detail_html}</ul>
+            </div>
+            <div>
+              <h3>五行个数统计（共 8 字）</h3>
+              {"".join(wx_bars)}
+              <p class="tiny-note">说明：这里仅统计四柱 8 个字的表面个数。某个五行是 0 个，不等于一定要补它；真正该补什么，以「寒暖与能量配比」里的喜用神为准。</p>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel-card" aria-labelledby="h-dayun">
+      <div class="sec-top">
+        <h2 id="h-dayun">表二 · 大运总览（8步）</h2>
+        <span class="chip-hard">每 10 年换一步</span>
+      </div>
+      <div class="dy-list">{"".join(dy_cards)}</div>
+    </section>
+
+    <section class="panel-card" aria-labelledby="h-liunian">
+      <div class="sec-top">
+        <h2 id="h-liunian">表三 · 流年速览（{y_start}–{y_end}）</h2>
+        <span class="chip-hard">分级冲合信号</span>
+      </div>
+      <div class="ln-list">{"".join(ln_cards)}</div>
+    </section>"""
+
+    if is_full:
+        # ── Tab 1: 一眼看懂 ──
+        headline = summary.get("headline", "")
+        stage_now = summary.get("stage_now", "")
+        life_rhythm = summary.get("life_rhythm", "")
+        points = summary.get("points", [])
+        pts_li = "".join(f"<li>{_esc(p)}</li>" for p in points)
+        climate_html = _render_climate_card(tiaohou, summary)
+
+        tab1_html = f"""
+        <section class="panel-card hero-block" aria-labelledby="h-overview">
+          <div class="sec-top">
+            <h2 id="h-overview">定性总览 · 30秒看懂自己</h2>
+            <span class="chip-soft">大白话结论</span>
+          </div>
+          {f'<p class="hero-quote">{_esc(headline)}</p>' if headline else ''}
+          <div class="kpi-duo">
+            {f'<div class="kpi-box kpi-amber"><div class="kpi-k">你现在所处的阶段</div><div class="kpi-v">{_esc(stage_now)}</div></div>' if stage_now else ''}
+            {f'<div class="kpi-box kpi-jade"><div class="kpi-k">一生大节奏</div><div class="kpi-v">{_esc(life_rhythm)}</div></div>' if life_rhythm else ''}
+          </div>
+          {climate_html}
+        </section>
+
+        <section class="panel-card" aria-labelledby="h-ladder">
+          <div class="sec-top">
+            <h2 id="h-ladder">人生 80 年运势阶梯图</h2>
+            <span class="chip-soft">一眼看清哪段路最顺</span>
+          </div>
+          {ladder_html}
+          {f'<div class="takeaway-box"><h3>三句核心提醒</h3><ul class="takeaway-ul">{pts_li}</ul></div>' if pts_li else ''}
+        </section>"""
+
+        # ── Tab 2: 未来节奏（红绿灯 + 可勾选防坑清单）──
+        fc_cards = []
+        for idx, fc in enumerate(analysis.get("forecasts") or [], 1):
+            if not isinstance(fc, dict):
+                continue
+            yr, title, level = fc.get("year", ""), fc.get("title", ""), fc.get("level", "")
+            if any(k in str(level) for k in ("防守", "高危", "大考", "预警", "红灯")):
+                l_cls = "light-red"
+            elif any(k in str(level) for k in ("利好", "推进", "绿灯")):
+                l_cls = "light-green"
+            else:
+                l_cls = "light-amber"
+
+            chk_html = ""
+            if fc.get("checklist"):
+                lis = []
+                for j, txt in enumerate(fc["checklist"], 1):
+                    cid = f"bazi-chk-{idx}-{j}"
+                    lis.append(
+                        f'<li class="chk-li">'
+                        f'<input type="checkbox" id="{cid}" data-persist="{cid}">'
+                        f'<label for="{cid}">{_esc(txt)}</label>'
+                        f'</li>'
+                    )
+                chk_html = f'<div class="chk-wrap"><div class="chk-hd">可直接照做的行动与防坑清单</div><ul class="chk-ul">{"".join(lis)}</ul></div>'
+
+            fc_cards.append(f"""
+            <article class="fc-card {l_cls}">
+              <div class="fc-top">
+                <div>
+                  <span class="fc-yr">{_esc(yr)}</span>
+                  <h3>{_esc(title)}</h3>
+                </div>
+                <span class="light-pill {l_cls}">{_esc(level or "重点关注")}</span>
+              </div>
+              {f'<p class="fc-desc">{_esc(fc.get("nature", ""))}</p>' if fc.get("nature") else ''}
+              <div class="fc-meta">
+                {f'<div><span>重点落在：</span>{_esc(fc.get("main_type", ""))}</div>' if fc.get("main_type") else ''}
+                {f'<div><span>可能发生：</span>{_esc(fc.get("candidates", ""))}</div>' if fc.get("candidates") else ''}
+                {f'<div><span>把握程度：</span>{_esc(fc.get("confidence", ""))}</div>' if fc.get("confidence") else ''}
+              </div>
+              {chk_html}
+              {f'<p class="falsify-line"><strong>怎么算不准（反证条件）：</strong>{_esc(fc.get("falsification", ""))}</p>' if fc.get("falsification") else ''}
+            </article>""")
+
+        tab2_html = f"""
+        <section class="panel-card" aria-labelledby="h-forecasts">
+          <div class="sec-top">
+            <h2 id="h-forecasts">未来可证伪预测与防护清单</h2>
+            <span class="chip-soft">勾选进度自动保存在本机</span>
+          </div>
+          <div class="fc-stack">{"".join(fc_cards) or '<p class="muted">暂无未来预测数据</p>'}</div>
+        </section>"""
+
+        # ── Tab 3: 生活、合盘与日常补益（手风琴折叠卡 + 合盘双栏 + 补益）──
+        dim_cards = []
+        for idx, item in enumerate(analysis.get("dimensions") or []):
+            if not isinstance(item, dict):
+                continue
+            open_attr = " open" if idx < 2 else ""
+            dim_cards.append(f"""
+            <details class="acc-card"{open_attr}>
+              <summary class="acc-sum">
+                <span class="acc-title">{_esc(item.get("title", ""))}</span>
+                <span class="acc-preview">{_esc(item.get("plain", ""))}</span>
+              </summary>
+              <div class="acc-body">
+                <div class="tri-grid">
+                  {f'<div class="tri-box tri-good"><div class="tri-k">你的优势</div><div class="tri-v">{_esc(item.get("gain", ""))}</div></div>' if item.get("gain") else ''}
+                  {f'<div class="tri-box tri-bad"><div class="tri-k">容易踩的坑</div><div class="tri-v">{_esc(item.get("risk", ""))}</div></div>' if item.get("risk") else ''}
+                  {f'<div class="tri-box tri-when"><div class="tri-k">什么时候最明显</div><div class="tri-v">{_esc(item.get("trigger", ""))}</div></div>' if item.get("trigger") else ''}
+                </div>
+                {f'<p class="basis-line">命理依据：{_esc(item.get("basis", ""))}</p>' if item.get("basis") else ''}
+              </div>
+            </details>""")
+
+        rel_cards = []
+        for rl in analysis.get("relations") or []:
+            if not isinstance(rl, dict):
+                continue
+            syn_li = "".join(f"<li>{_esc(x)}</li>" for x in rl.get("synergy", []))
+            fric_li = "".join(f"<li>{_esc(x)}</li>" for x in rl.get("friction", []))
+            rel_cards.append(f"""
+            <article class="rel-card">
+              <div class="rel-top">
+                <h3>{_esc(rl.get("person", ""))}</h3>
+                {f'<span class="rel-gz">{_esc(rl.get("pillars", ""))}</span>' if rl.get("pillars") else ''}
+              </div>
+              <div class="rel-duo">
+                {f'<div class="rel-col col-good"><h4>合拍与互补</h4><ul>{syn_li}</ul></div>' if syn_li else ''}
+                {f'<div class="rel-col col-warn"><h4>磨合与注意点</h4><ul>{fric_li}</ul></div>' if fric_li else ''}
+              </div>
+              {f'<p class="rel-adv"><strong>相处与分工建议：</strong>{_esc(rl.get("advice", ""))}</p>' if rl.get("advice") else ''}
+            </article>""")
+
+        rem_cards = []
+        for rm in analysis.get("remedies") or []:
+            if not isinstance(rm, dict):
+                continue
+            li = "".join(f"<li>{_esc(x)}</li>" for x in rm.get("items", []))
+            rem_cards.append(f'<div class="rem-card"><h3>{_esc(rm.get("category", ""))}</h3><ul>{li}</ul></div>')
+
+        tab3_html = f"""
+        <section class="panel-card" aria-labelledby="h-dims">
+          <div class="sec-top">
+            <h2 id="h-dims">分项推演 · 点开看具体场景</h2>
+            <span class="chip-soft">优势与踩坑并列</span>
+          </div>
+          <div class="acc-stack">{"".join(dim_cards)}</div>
+        </section>
+        {f'<section class="panel-card" aria-labelledby="h-rels"><div class="sec-top"><h2 id="h-rels">合盘与家人对照</h2><span class="chip-soft">互补与分工</span></div><div class="rel-stack">{"".join(rel_cards)}</div></section>' if rel_cards else ''}
+        {f'<section class="panel-card" aria-labelledby="h-rems"><div class="sec-top"><h2 id="h-rems">日常补益与趋避落地</h2><span class="chip-soft">衣食住行照着做</span></div><div class="rem-grid">{"".join(rem_cards)}</div></section>' if rem_cards else ''}"""
+
+        # ── Tab 4: 过往对账 & 专业排盘原数据 ──
+        val_cards = []
+        for v in analysis.get("validations") or []:
+            if not isinstance(v, dict):
+                continue
+            val_cards.append(
+                f'<article class="val-card">'
+                f'<div class="val-top"><strong>{_esc(v.get("year", ""))}</strong>{_acc_badge(v.get("accuracy", ""))}</div>'
+                f'<div class="val-actual">{_esc(v.get("actual", ""))}</div>'
+                f'<div class="val-note">{_esc(v.get("note", ""))}</div>'
+                f'<div class="val-sig">对应信号：{_esc(v.get("signal", ""))}</div>'
+                f'</article>'
+            )
+
+        val_sec = (
+            f'<section class="panel-card" aria-labelledby="h-vals">'
+            f'<div class="sec-top"><h2 id="h-vals">历史事件校验对账（事后核对）</h2><span class="chip-soft">准的说准 · 弱信号直认</span></div>'
+            f'<div class="val-grid">{"".join(val_cards)}</div>'
+            f'</section>'
+        ) if val_cards else ""
+
+        tab4_html = val_sec + pro_raw_html
+
+        main_content = f"""
+        <div class="tab-bar" role="tablist" aria-label="报告内容分区">
+          <button type="button" role="tab" id="tab-1" aria-selected="true" aria-controls="panel-1" class="tab-btn is-active">一眼看懂</button>
+          <button type="button" role="tab" id="tab-2" aria-selected="false" aria-controls="panel-2" class="tab-btn">未来节奏</button>
+          <button type="button" role="tab" id="tab-3" aria-selected="false" aria-controls="panel-3" class="tab-btn">生活与合盘</button>
+          <button type="button" role="tab" id="tab-4" aria-selected="false" aria-controls="panel-4" class="tab-btn">对账与原盘</button>
+        </div>
+
+        <div id="panel-1" role="tabpanel" aria-labelledby="tab-1" class="tab-panel is-active">{tab1_html}</div>
+        <div id="panel-2" role="tabpanel" aria-labelledby="tab-2" class="tab-panel" hidden>{tab2_html}</div>
+        <div id="panel-3" role="tabpanel" aria-labelledby="tab-3" class="tab-panel" hidden>{tab3_html}</div>
+        <div id="panel-4" role="tabpanel" aria-labelledby="tab-4" class="tab-panel" hidden>{tab4_html}</div>"""
+    else:
+        # 基础硬数据看板模式（不传 analysis）
+        main_content = f"""
+        <section class="panel-card" aria-labelledby="h-ladder">
+          <div class="sec-top">
+            <h2 id="h-ladder">8 步大运参考走势</h2>
+            <span class="chip-hard">启发式示意</span>
+          </div>
+          {ladder_html}
+        </section>
+        {pro_raw_html}"""
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -544,398 +631,464 @@ def build_html(
 <title>{page_title_prefix} · {_esc(name)}</title>
 <style>
   :root {{
-    --bg: #f6f4ef;
+    --bg: #f6f3ec;
     --card: #ffffff;
-    --ink: #1f242c;
-    --muted: #5a6475;
-    --line: #e5e0d5;
-    --accent: #8c4a27;
-    --highlight: #fff8e6;
-    --soft-bg: #faf9f6;
+    --soft: #faf8f3;
+    --ink: #181a1f;
+    --muted: #646b78;
+    --line: #e7e1d5;
+    --accent: #b83b2a;
+    --accent-soft: #fdf2f0;
+    --jade: #1f6f54;
+    --jade-soft: #eef8f4;
+    --amber: #b46914;
+    --amber-soft: #fef7eb;
+    --blue: #255d8a;
+    --blue-soft: #eff6fb;
+    --shadow: 0 4px 18px rgba(24, 26, 31, 0.05);
   }}
-  body.hc-mode {{
-    --bg: #0f1115;
-    --card: #181c23;
-    --ink: #f8fafc;
-    --muted: #cbd5e1;
-    --line: #334155;
-    --accent: #fbbf24;
-    --highlight: #2d2612;
-    --soft-bg: #11151c;
-    font-size: 18px;
-    line-height: 1.75;
+  body.dark-mode {{
+    --bg: #111318;
+    --card: #191d25;
+    --soft: #141820;
+    --ink: #f1f5f9;
+    --muted: #94a3b8;
+    --line: #2a3140;
+    --accent: #e06c58;
+    --accent-soft: #2b1a18;
+    --jade: #4ade80;
+    --jade-soft: #11261e;
+    --amber: #fbbf24;
+    --amber-soft: #292112;
+    --blue: #60a5fa;
+    --blue-soft: #132133;
+    --shadow: none;
   }}
-  body.hc-mode th {{ background: #222936; color: #fde68a; }}
-  body.hc-mode .note-list,
-  body.hc-mode .tiaohou-box,
-  body.hc-mode .ss-wrap,
-  body.hc-mode .panel,
-  body.hc-mode .summary-box,
-  body.hc-mode .dim-card,
-  body.hc-mode .fc-card,
-  body.hc-mode .rel-card,
-  body.hc-mode .rem-box {{
-    background: #141820;
-    color: #f8fafc;
-    border-color: #475569;
-  }}
-  body.hc-mode .ws-detail,
-  body.hc-mode .note-list,
-  body.hc-mode .sec-desc {{ color: #e2e8f0; }}
-  body.hc-mode .gz-char {{ color: #fde68a !important; }}
-  body.hc-mode .tri-gain {{ background: #0f291e; border-color: #166534; }}
-  body.hc-mode .tri-risk {{ background: #2c1414; border-color: #991b1b; }}
-  body.hc-mode .tri-trig {{ background: #172033; border-color: #1d4ed8; }}
-  body.hc-mode .chk-box {{ background: #1e2430; border-color: #475569; }}
-  body.hc-mode a {{ color: #93c5fd; }}
   * {{ box-sizing: border-box; }}
   body {{
     margin: 0;
-    padding: 18px 16px 48px;
+    padding: 16px 14px 48px;
     background: var(--bg);
     color: var(--ink);
-    font-family: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, -apple-system, sans-serif;
-    line-height: 1.6;
-    font-size: 14.5px;
-  }}
-  .sr-only {{
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    border: 0;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
   }}
   .skip-link {{
-    position: absolute;
-    left: -9999px;
-    top: 8px;
-    background: var(--accent);
-    color: #fff;
-    padding: 8px 14px;
-    border-radius: 6px;
-    z-index: 999;
-    text-decoration: none;
+    position: absolute; left: -9999px; top: 8px;
+    background: var(--accent); color: #fff; padding: 8px 14px; border-radius: 8px; text-decoration: none; z-index: 99;
   }}
-  .skip-link:focus {{ left: 16px; }}
-  .wrap {{ max-width: 1080px; margin: 0 auto; }}
-  .toolbar {{
+  .skip-link:focus {{ left: 14px; }}
+  .wrap {{ max-width: 920px; margin: 0 auto; }}
+
+  /* 顶部新中式名片头 */
+  .hero-header {{
+    background: linear-gradient(135deg, #231c18 0%, #4b251c 56%, #7d3424 100%);
+    color: #fffaf2;
+    border-radius: 18px;
+    padding: 20px 22px;
+    margin-bottom: 14px;
+    box-shadow: 0 10px 28px rgba(75, 37, 28, 0.18);
+  }}
+  .hh-top {{
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    align-items: center;
-    gap: 10px;
+    align-items: flex-start;
+    gap: 12px;
     margin-bottom: 14px;
-    padding: 10px 14px;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 10px;
   }}
-  .toc-nav {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 12px;
-    font-size: 13px;
+  .hh-title h1 {{
+    margin: 0 0 4px;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
   }}
-  .toc-nav a {{
-    color: var(--accent);
-    text-decoration: none;
-    font-weight: 600;
-    padding: 2px 6px;
-    border-radius: 4px;
-  }}
-  .toc-nav a:hover, .toc-nav a:focus {{
-    text-decoration: underline;
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }}
-  .tool-btns {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-  }}
-  .tool-btn {{
+  .hh-sub {{ font-size: 13px; opacity: 0.85; }}
+  .hh-tools {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+  .util-btn {{
     appearance: none;
-    border: 1px solid var(--line);
-    background: var(--soft-bg);
-    color: var(--ink);
-    padding: 5px 11px;
-    border-radius: 6px;
-    font-size: 12.5px;
+    border: 1px solid rgba(255,255,255,0.28);
+    background: rgba(255,255,255,0.12);
+    color: #fffaf2;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
   }}
-  .tool-btn:hover, .tool-btn:focus {{
-    border-color: var(--accent);
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
+  .util-btn:hover, .util-btn:focus {{ background: rgba(255,255,255,0.24); outline: 2px solid #fde68a; outline-offset: 1px; }}
+  .copy-msg {{ font-size: 12px; color: #fde68a; font-weight: 600; }}
+  .seal-row {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
   }}
-  .tool-btn[aria-pressed="true"] {{
-    background: var(--accent);
-    color: #111;
-    border-color: var(--accent);
+  .seal-pill {{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 6px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.12);
+    border: 1px solid rgba(255,255,255,0.2);
+    font-family: "Songti SC", "STSong", "SimSun", Georgia, serif;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 2px;
   }}
-  .copy-status {{
-    font-size: 12px;
-    color: var(--accent);
-    font-weight: 600;
+  .seal-pill small {{
+    font-family: sans-serif;
+    font-size: 11px;
+    opacity: 0.78;
+    letter-spacing: 0;
   }}
-  .card {{
+
+  /* 4 标签页导航 */
+  .tab-bar {{
+    position: sticky;
+    top: 8px;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    padding: 6px;
+    margin-bottom: 16px;
     background: var(--card);
     border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 20px 22px;
-    margin-bottom: 18px;
-    box-shadow: 0 2px 8px rgba(31, 36, 44, 0.04);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
   }}
-  .header-top {{
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 8px 16px;
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 12px;
-    margin-bottom: 14px;
-  }}
-  h1 {{ margin: 0; font-size: 22px; font-weight: 700; letter-spacing: 0.5px; }}
-  .subtitle {{ color: var(--muted); font-size: 13px; }}
-  .section-head {{
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 12px;
-  }}
-  h2 {{
-    margin: 0 0 12px;
-    font-size: 16.5px;
-    font-weight: 700;
-    color: var(--accent);
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }}
-  .section-head h2 {{ margin-bottom: 0; }}
-  h3 {{ margin: 0 0 8px; font-size: 15px; color: var(--ink); }}
-  h4 {{ margin: 0 0 6px; font-size: 13.5px; color: var(--accent); }}
-  .soft-tag {{
-    font-size: 12px;
-    padding: 2px 9px;
-    border-radius: 999px;
-    background: #f5efe6;
-    color: #7c421f;
-    font-weight: 600;
-  }}
-  body.hc-mode .soft-tag {{ background: #2d2612; color: #fde68a; }}
-  .sec-desc {{
-    margin: 0 0 12px;
-    font-size: 13px;
+  .tab-btn {{
+    appearance: none;
+    border: none;
+    background: transparent;
     color: var(--muted);
+    padding: 10px 6px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
   }}
-  .alert-dst {{
-    background: #fef2f2;
-    border: 1px solid #fca5a5;
-    color: #991b1b;
-    padding: 10px 14px;
-    border-radius: 8px;
+  .tab-btn:hover {{ color: var(--ink); background: var(--soft); }}
+  .tab-btn.is-active {{
+    background: var(--accent);
+    color: #fff;
+    box-shadow: 0 3px 10px rgba(184, 59, 42, 0.25);
+  }}
+  .tab-btn:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+
+  /* 通用卡片 */
+  .panel-card {{
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 20px 20px;
+    margin-bottom: 16px;
+    box-shadow: var(--shadow);
+  }}
+  .sec-top {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
     margin-bottom: 14px;
-    font-size: 13px;
   }}
-  .meta-grid {{
+  h2 {{ margin: 0; font-size: 17px; font-weight: 700; color: var(--ink); }}
+  h3 {{ margin: 0 0 6px; font-size: 15.5px; color: var(--ink); }}
+  h4 {{ margin: 0 0 6px; font-size: 13.5px; color: var(--accent); }}
+  .chip-soft, .chip-hard {{
+    font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+  }}
+  .chip-soft {{ background: var(--accent-soft); color: var(--accent); }}
+  .chip-hard {{ background: var(--soft); color: var(--muted); border: 1px solid var(--line); }}
+
+  /* Tab 1: 一眼看懂 */
+  .hero-quote {{
+    margin: 0 0 14px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--accent-soft);
+    border-left: 4px solid var(--accent);
+    font-size: 15.5px;
+    font-weight: 700;
+    line-height: 1.65;
+  }}
+  .kpi-duo {{
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 8px 18px;
-    margin-bottom: 14px;
+    gap: 10px;
+    margin-bottom: 16px;
   }}
-  .meta-item {{ font-size: 13.5px; }}
-  .meta-label {{ color: var(--muted); margin-right: 6px; font-weight: 600; }}
-  .note-list {{
-    margin: 6px 0 12px;
-    padding: 10px 14px 10px 28px;
-    background: #faf8f3;
-    border-radius: 8px;
-    border: 1px dashed var(--line);
-    font-size: 13px;
-    color: #4a5260;
-  }}
-  .tiaohou-box {{
-    padding: 10px 12px;
-    border-radius: 8px;
-    margin-bottom: 12px;
-    font-size: 13.5px;
+  .kpi-box {{
+    padding: 12px 14px;
+    border-radius: 12px;
     border: 1px solid var(--line);
-    background: #fcfaf5;
+    background: var(--soft);
   }}
-  .th-high {{ border-left: 4px solid #c94a38; }}
-  .th-mid  {{ border-left: 4px solid #d97706; }}
-  .th-low  {{ border-left: 4px solid #6b7280; }}
-  .ss-wrap {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    font-size: 13px;
-    padding: 10px 12px;
-    background: var(--soft-bg);
-    border-radius: 8px;
-    margin-bottom: 6px;
-  }}
-  .ss-note {{
-    font-size: 12px;
-    color: var(--muted);
-    margin: 0 0 14px 4px;
-  }}
-  .metrics-grid {{
-    display: grid;
-    grid-template-columns: 1.25fr 1fr;
-    gap: 18px;
-  }}
-  @media (max-width: 760px) {{
-    .metrics-grid {{ grid-template-columns: 1fr; }}
-  }}
-  .panel {{
-    background: var(--soft-bg);
-    border: 1px solid var(--line);
-    border-radius: 10px;
+  .kpi-amber {{ border-top: 3px solid var(--amber); }}
+  .kpi-jade  {{ border-top: 3px solid var(--jade); }}
+  .kpi-k {{ font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }}
+  .kpi-v {{ font-size: 14.5px; font-weight: 700; }}
+
+  .climate-box {{
     padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--soft);
+    border: 1px solid var(--line);
   }}
-  .panel-title {{
-    font-weight: 700;
-    font-size: 14px;
-    margin-bottom: 10px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
+  .climate-top {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }}
+  .climate-title {{ font-weight: 700; font-size: 14.5px; }}
+  .climate-sub {{ font-size: 12.5px; color: var(--muted); }}
+  .thermo-track {{
+    position: relative; height: 10px; border-radius: 999px;
+    background: linear-gradient(90deg, #2b6cb0 0%, #e2e8f0 50%, #c53030 100%);
+    margin: 8px 0 6px;
   }}
-  .ws-bar-wrap {{
-    position: relative;
-    height: 12px;
-    background: linear-gradient(90deg, #dceaf7 0%, #f1efe9 43%, #f9dfd7 100%);
-    border-radius: 999px;
-    margin: 10px 0 8px;
-    border: 1px solid #dfd9cc;
+  .thermo-dot {{
+    position: absolute; top: -4px; width: 18px; height: 18px; margin-left: -9px;
+    border-radius: 50%; background: var(--ink); border: 3px solid #fff;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.3);
   }}
-  .ws-zero {{
-    position: absolute;
-    top: -3px;
-    bottom: -3px;
-    width: 2px;
-    background: #9aa3b2;
-  }}
-  .ws-marker {{
-    position: absolute;
-    top: -4px;
-    width: 18px;
-    height: 18px;
-    margin-left: -9px;
-    border-radius: 50%;
-    background: var(--accent);
-    border: 2px solid #fff;
-    box-shadow: 0 1px 4px rgba(0,0,0,0.25);
-  }}
-  .ws-scale {{
-    display: flex;
-    justify-content: space-between;
-    font-size: 11.5px;
-    color: var(--muted);
-    margin-bottom: 8px;
-  }}
-  .ws-detail {{
-    margin: 6px 0 0;
-    padding-left: 18px;
-    font-size: 12.5px;
-    color: #464e5c;
-  }}
-  .tag-strong, .tag-weak, .tag-mid {{
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-  }}
-  .tag-strong {{ background: #fdebe7; color: #b23b2a; }}
-  .tag-weak {{ background: #e6f1fa; color: #1f5f94; }}
-  .tag-mid {{ background: #f2ece0; color: #7a5828; }}
-  .wx-row {{
+  .thermo-scale {{ display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 8px; }}
+  .climate-desc {{ margin: 0 0 12px; font-size: 13.5px; color: var(--muted); }}
+  .energy-duo {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }}
+  .energy-card {{ padding: 11px 13px; border-radius: 10px; font-size: 13.5px; }}
+  .energy-good {{ background: var(--jade-soft); border: 1px solid rgba(31,111,84,0.22); }}
+  .energy-bad  {{ background: var(--blue-soft); border: 1px solid rgba(37,93,138,0.22); }}
+  .energy-k {{ font-size: 12.5px; font-weight: 700; margin-bottom: 6px; }}
+  .energy-good .energy-k {{ color: var(--jade); }}
+  .energy-bad .energy-k {{ color: var(--blue); }}
+  .energy-card ul {{ margin: 0; padding-left: 18px; }}
+  .energy-card li {{ margin-bottom: 3px; }}
+
+  /* 竖向人生阶梯图 */
+  .ladder-list {{ list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }}
+  .ladder-row {{
     display: grid;
-    grid-template-columns: 24px 1fr 48px;
+    grid-template-columns: 128px 1fr 122px;
     align-items: center;
     gap: 10px;
-    margin-bottom: 8px;
-    font-size: 13px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--soft);
+    border: 1px solid var(--line);
   }}
-  .wx-label {{ font-weight: 700; text-align: center; }}
-  .wx-track {{
-    height: 10px;
-    background: #ece8de;
-    border-radius: 999px;
+  .ladder-row.is-current {{
+    background: var(--amber-soft);
+    border-color: var(--amber);
+    box-shadow: 0 2px 10px rgba(180, 105, 20, 0.12);
+  }}
+  .lad-left {{ display: flex; flex-direction: column; line-height: 1.3; }}
+  .lad-age {{ font-weight: 700; font-size: 14px; }}
+  .lad-yr {{ font-size: 11.5px; color: var(--muted); }}
+  .lad-bar-bg {{ height: 12px; border-radius: 999px; background: rgba(128,128,128,0.14); overflow: hidden; }}
+  .lad-bar-fill {{ height: 100%; border-radius: 999px; }}
+  .bar-high {{ background: linear-gradient(90deg, #e07a38, #b83b2a); }}
+  .bar-mid  {{ background: linear-gradient(90deg, #d69e2e, #b46914); }}
+  .bar-low  {{ background: linear-gradient(90deg, #64748b, #475569); }}
+  .lad-right {{ display: flex; flex-direction: column; align-items: flex-end; gap: 3px; text-align: right; }}
+  .lad-tag {{ font-size: 13px; font-weight: 700; }}
+  .cur-chip {{ font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--amber); color: #fff; }}
+  @media (max-width: 600px) {{
+    .ladder-row {{ grid-template-columns: 1fr auto; gap: 6px 10px; }}
+    .lad-mid {{ grid-column: 1 / -1; order: 3; }}
+    .lad-right {{ flex-direction: row; align-items: center; }}
+  }}
+
+  .takeaway-box {{
+    margin-top: 16px;
+    padding: 13px 16px;
+    border-radius: 12px;
+    background: var(--soft);
+    border: 1px solid var(--line);
+  }}
+  .takeaway-ul {{ margin: 6px 0 0; padding-left: 18px; font-size: 14px; }}
+  .takeaway-ul li {{ margin-bottom: 5px; }}
+
+  /* Tab 2: 红绿灯预测卡片 */
+  .fc-stack {{ display: grid; gap: 14px; }}
+  .fc-card {{
+    padding: 16px 18px;
+    border-radius: 14px;
+    background: var(--soft);
+    border: 1px solid var(--line);
+    border-left-width: 5px;
+  }}
+  .fc-card.light-red   {{ border-left-color: #dc2626; }}
+  .fc-card.light-green {{ border-left-color: #16a34a; }}
+  .fc-card.light-amber {{ border-left-color: #d97706; }}
+  .fc-top {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px; }}
+  .fc-yr {{ font-size: 12.5px; font-weight: 700; color: var(--muted); display: block; }}
+  .light-pill {{ padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }}
+  .light-pill.light-red   {{ background: #fee2e2; color: #991b1b; }}
+  .light-pill.light-green {{ background: #dcfce7; color: #166534; }}
+  .light-pill.light-amber {{ background: #fef3c7; color: #92400e; }}
+  .fc-desc {{ margin: 0 0 10px; font-size: 14.5px; }}
+  .fc-meta {{ display: grid; gap: 4px; font-size: 13.5px; color: var(--muted); margin-bottom: 10px; }}
+  .fc-meta span {{ color: var(--ink); font-weight: 600; }}
+  .chk-wrap {{ padding: 12px 14px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); margin-bottom: 10px; }}
+  .chk-hd {{ font-size: 13px; font-weight: 700; color: var(--accent); margin-bottom: 8px; }}
+  .chk-ul {{ list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }}
+  .chk-li {{ display: flex; align-items: flex-start; gap: 9px; font-size: 14px; }}
+  .chk-li input {{ margin-top: 4px; width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; }}
+  .chk-li input:checked + label {{ text-decoration: line-through; opacity: 0.6; }}
+  .chk-li label {{ cursor: pointer; }}
+  .falsify-line {{ margin: 0; font-size: 12.5px; color: var(--muted); }}
+
+  /* Tab 3: 手风琴 & 合盘 & 补益 */
+  .acc-stack {{ display: grid; gap: 10px; }}
+  .acc-card {{
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--soft);
     overflow: hidden;
   }}
-  .wx-fill {{ height: 100%; border-radius: 999px; }}
-  .wx-val {{ font-weight: 600; text-align: right; }}
-  .wx-miss {{
-    display: inline-block;
-    margin-left: 4px;
-    padding: 0 5px;
-    font-size: 11px;
-    border-radius: 4px;
-    background: #fde8e8;
-    color: #b42318;
+  .acc-sum {{
+    list-style: none;
+    padding: 13px 16px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }}
-  .table-wrap {{ overflow-x: auto; }}
-  table {{
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13.5px;
+  .acc-sum::-webkit-details-marker {{ display: none; }}
+  .acc-title {{ font-size: 15px; font-weight: 700; color: var(--ink); display: flex; justify-content: space-between; align-items: center; }}
+  .acc-title::after {{ content: "+"; font-size: 18px; color: var(--accent); font-weight: 400; }}
+  .acc-card[open] .acc-title::after {{ content: "−"; }}
+  .acc-preview {{ font-size: 13.5px; color: var(--muted); }}
+  .acc-body {{ padding: 0 16px 14px; border-top: 1px dashed var(--line); padding-top: 12px; }}
+  .tri-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }}
+  .tri-box {{ padding: 10px 12px; border-radius: 10px; font-size: 13.5px; }}
+  .tri-good {{ background: var(--jade-soft); }}
+  .tri-bad  {{ background: var(--accent-soft); }}
+  .tri-when {{ background: var(--blue-soft); }}
+  .tri-k {{ font-size: 12px; font-weight: 700; margin-bottom: 4px; opacity: 0.85; }}
+  .basis-line {{ margin: 10px 0 0; font-size: 12px; color: var(--muted); }}
+
+  .rel-stack {{ display: grid; gap: 12px; }}
+  .rel-card {{ padding: 15px 16px; border-radius: 12px; background: var(--soft); border: 1px solid var(--line); }}
+  .rel-top {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }}
+  .rel-gz {{ font-size: 12.5px; font-weight: 700; padding: 3px 9px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); }}
+  .rel-duo {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 10px; }}
+  .rel-col ul {{ margin: 0; padding-left: 18px; font-size: 13.5px; }}
+  .rel-col li {{ margin-bottom: 4px; }}
+  .rel-adv {{ margin: 0; font-size: 13.5px; padding-top: 8px; border-top: 1px dashed var(--line); }}
+
+  .rem-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }}
+  .rem-card {{ padding: 14px 16px; border-radius: 12px; background: var(--soft); border: 1px solid var(--line); }}
+  .rem-card ul {{ margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }}
+  .rem-card li {{ margin-bottom: 5px; }}
+
+  /* Tab 4: 历史对账卡片 + 4列卡牌式四柱 */
+  .val-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }}
+  .val-card {{ padding: 12px 14px; border-radius: 12px; background: var(--soft); border: 1px solid var(--line); }}
+  .val-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }}
+  .val-actual {{ font-size: 14px; font-weight: 700; margin-bottom: 4px; }}
+  .val-note {{ font-size: 13px; color: var(--muted); margin-bottom: 6px; }}
+  .val-sig {{ font-size: 11.5px; color: var(--muted); padding-top: 5px; border-top: 1px dashed var(--line); }}
+  .acc-pill {{ padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }}
+  .acc-exact {{ background: #dcfce7; color: #166534; }}
+  .acc-type  {{ background: #dbeafe; color: #1e40af; }}
+  .acc-part  {{ background: #fef3c7; color: #92400e; }}
+  .acc-miss  {{ background: #fee2e2; color: #991b1b; }}
+  .acc-na    {{ background: #f3f4f6; color: #4b5563; }}
+
+  .pillar-grid {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 14px;
   }}
-  th, td {{
-    padding: 9px 10px;
-    border-bottom: 1px solid var(--line);
-    text-align: left;
-    vertical-align: middle;
+  @media (max-width: 680px) {{
+    .pillar-grid {{ grid-template-columns: repeat(2, 1fr); }}
   }}
-  th {{
-    background: #f5f2ea;
-    color: #4a4338;
+  .pillar-card {{
+    padding: 12px 12px;
+    border-radius: 12px;
+    background: var(--soft);
+    border: 1px solid var(--line);
+    text-align: center;
+  }}
+  .pillar-card.is-day {{
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }}
+  .pc-head {{ display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }}
+  .pc-name {{ font-weight: 700; color: var(--ink); }}
+  .pc-ss {{ margin-bottom: 4px; font-size: 12.5px; font-weight: 700; }}
+  .day-badge {{ display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11.5px; }}
+  .pc-gz {{
+    font-family: "Songti SC", "STSong", "SimSun", Georgia, serif;
+    font-size: 30px;
     font-weight: 700;
-    white-space: nowrap;
+    letter-spacing: 4px;
+    margin: 6px 0 10px;
   }}
-  tr.row-current {{ background: var(--highlight); }}
-  .gz-cell {{ font-size: 17px; font-weight: 700; letter-spacing: 2px; }}
-  .day-badge {{
-    display: inline-block;
-    padding: 1px 7px;
-    border-radius: 4px;
-    background: var(--accent);
-    color: #fff;
+  .pc-meta {{
+    display: grid;
+    grid-template-columns: 36px 1fr;
+    gap: 3px 6px;
+    margin: 0;
+    text-align: left;
     font-size: 12px;
-    font-weight: 600;
+    border-top: 1px dashed var(--line);
+    padding-top: 8px;
   }}
-  .now-pill {{
-    display: inline-block;
-    margin-left: 5px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: #d97706;
-    color: #fff;
-    font-size: 11px;
-    font-weight: 600;
+  .pc-meta dt {{ color: var(--muted); }}
+  .pc-meta dd {{ margin: 0; word-break: break-word; }}
+
+  .meta-strip {{
+    display: flex; flex-wrap: wrap; gap: 6px 16px;
+    font-size: 13px; padding: 10px 12px; border-radius: 10px; background: var(--soft); margin-bottom: 10px;
   }}
-  .nowrap {{ white-space: nowrap; }}
-  .muted {{ color: var(--muted); }}
-  .rel-cell {{ line-height: 1.9; }}
-  .badge {{
-    display: inline-block;
-    padding: 1px 7px;
-    margin: 1px 3px 1px 0;
-    border-radius: 5px;
-    font-size: 12px;
-    border: 1px solid transparent;
+  .tiaohou-line {{
+    padding: 10px 12px; border-radius: 10px; border-left: 4px solid var(--accent);
+    background: var(--soft); font-size: 13.5px; margin-bottom: 10px;
   }}
-  .badge-critical {{ background: #7f1d1d; color: #fff; border-color: #7f1d1d; font-weight: 700; }}
+  .ss-line {{ display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 13px; margin-bottom: 4px; }}
+  .ss-chip {{ padding: 2px 8px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); }}
+  .tiny-note {{ margin: 4px 0 10px; font-size: 12px; color: var(--muted); }}
+
+  .fold-pro {{
+    margin-top: 10px;
+    border: 1px dashed var(--line);
+    border-radius: 10px;
+    padding: 10px 14px;
+    background: var(--soft);
+  }}
+  .fold-pro summary {{ cursor: pointer; font-size: 13px; font-weight: 700; color: var(--muted); }}
+  .fold-body {{ margin-top: 12px; }}
+  .fold-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }}
+  .compact-ul {{ margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--muted); }}
+  .wx-row {{ display: grid; grid-template-columns: 24px 1fr 44px; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 13px; }}
+  .wx-label {{ font-weight: 700; text-align: center; }}
+  .wx-track {{ height: 9px; border-radius: 999px; background: rgba(128,128,128,0.16); overflow: hidden; }}
+  .wx-fill {{ height: 100%; border-radius: 999px; }}
+  .wx-val {{ text-align: right; font-weight: 600; font-size: 12.5px; }}
+  .wx-zero {{ color: var(--muted); }}
+
+  .dy-list, .ln-list {{ display: grid; gap: 8px; }}
+  .dy-item, .ln-item {{
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--soft);
+    border: 1px solid var(--line);
+  }}
+  .dy-item.is-current, .ln-item.is-current {{ background: var(--amber-soft); border-color: var(--amber); }}
+  .dy-main, .ln-main {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 5px; font-size: 13.5px; }}
+  .dy-idx {{ font-size: 12px; color: var(--muted); font-weight: 600; }}
+  .dy-gz, .ln-gz {{ font-family: "Songti SC", "STSong", serif; font-size: 17px; font-weight: 700; letter-spacing: 2px; }}
+  .dy-ss, .ln-ss {{ font-size: 12.5px; padding: 1px 7px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); font-weight: 600; }}
+  .now-pill {{ display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 4px; background: var(--amber); color: #fff; font-size: 11px; font-weight: 700; }}
+  .dy-rels, .ln-rels {{ line-height: 1.85; }}
+
+  .badge {{ display: inline-block; padding: 1px 7px; margin: 1px 3px 1px 0; border-radius: 5px; font-size: 12px; border: 1px solid transparent; }}
+  .badge-critical {{ background: #7f1d1d; color: #fff; font-weight: 700; }}
   .badge-clash {{ background: #fef2f2; color: #b91c1c; border-color: #fecaca; font-weight: 600; }}
   .badge-combo {{ background: #f3e8ff; color: #6b21a8; border-color: #e9d5ff; font-weight: 600; }}
   .badge-strong {{ background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; font-weight: 600; }}
@@ -943,201 +1096,15 @@ def build_html(
   .badge-harm  {{ background: #fefce8; color: #854d0e; border-color: #fef08a; }}
   .badge-he    {{ background: #ecfdf5; color: #047857; border-color: #a7f3d0; }}
   .badge-neutral {{ background: #f3f4f6; color: #374151; border-color: #e5e7eb; }}
+  .alert-dst {{ background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 13px; }}
+  .muted {{ color: var(--muted); }}
+  .footer {{ color: var(--muted); font-size: 12px; padding: 8px 4px 0; line-height: 1.6; text-align: center; }}
 
-  /* 软判断扩展样式 */
-  .lead-quote {{
-    margin: 0 0 14px;
-    padding: 12px 14px;
-    border-left: 4px solid var(--accent);
-    background: var(--soft-bg);
-    border-radius: 6px;
-    font-size: 14.5px;
-    font-weight: 600;
-  }}
-  .summary-grid {{
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 10px;
-    margin-bottom: 12px;
-  }}
-  .summary-box {{
-    background: var(--soft-bg);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 10px 12px;
-  }}
-  .sum-k {{ font-size: 12px; color: var(--muted); margin-bottom: 4px; }}
-  .sum-v {{ font-size: 14px; font-weight: 700; }}
-  .elem-pill {{
-    display: inline-block;
-    padding: 2px 8px;
-    margin: 2px 4px 2px 0;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-  }}
-  .elem-good {{ background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }}
-  .elem-bad  {{ background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }}
-  .elem-mid  {{ background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; }}
-  .plain-list {{ margin: 8px 0 0; padding-left: 20px; }}
-  .plain-list li {{ margin-bottom: 6px; }}
-
-  .dim-grid {{
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }}
-  .dim-card {{
-    background: var(--soft-bg);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 14px 16px;
-  }}
-  .dim-basis {{ margin: 0 0 6px; font-size: 12.5px; color: var(--muted); }}
-  .dim-plain {{ margin: 0 0 10px; font-size: 14px; }}
-  .tri-grid {{
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px;
-  }}
-  .tri-box {{
-    padding: 9px 11px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    font-size: 13px;
-  }}
-  .tri-gain {{ background: #f0fdf4; border-color: #bbf7d0; }}
-  .tri-risk {{ background: #fef2f2; border-color: #fecaca; }}
-  .tri-trig {{ background: #eff6ff; border-color: #bfdbfe; }}
-  .tri-k {{ font-size: 12px; font-weight: 700; margin-bottom: 4px; opacity: 0.85; }}
-
-  .acc-pill {{
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-  }}
-  .acc-exact {{ background: #dcfce7; color: #166534; }}
-  .acc-type  {{ background: #dbeafe; color: #1e40af; }}
-  .acc-part  {{ background: #fef3c7; color: #92400e; }}
-  .acc-miss  {{ background: #fee2e2; color: #991b1b; }}
-  .acc-na    {{ background: #f3f4f6; color: #4b5563; }}
-
-  .fc-grid {{
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }}
-  .fc-card {{
-    background: var(--soft-bg);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 14px 16px;
-  }}
-  .fc-head {{
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-  }}
-  .lvl-pill {{
-    padding: 2px 9px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 700;
-  }}
-  .lvl-warn {{ background: #fee2e2; color: #991b1b; }}
-  .lvl-good {{ background: #dcfce7; color: #166534; }}
-  .lvl-mid  {{ background: #fef3c7; color: #92400e; }}
-  .fc-dl {{
-    display: grid;
-    grid-template-columns: 92px 1fr;
-    gap: 6px 12px;
-    margin: 0 0 10px;
-    font-size: 13.5px;
-  }}
-  .fc-dl dt {{ color: var(--muted); font-weight: 600; }}
-  .fc-dl dd {{ margin: 0; }}
-  .falsify {{ color: var(--accent); font-weight: 600; }}
-  .chk-box {{
-    margin-top: 10px;
-    padding: 10px 12px;
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-  }}
-  .chk-title {{ font-size: 13px; font-weight: 700; margin-bottom: 6px; color: var(--accent); }}
-  .chk-list {{ list-style: none; margin: 0; padding: 0; }}
-  .chk-item {{
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    margin-bottom: 6px;
-    font-size: 13.5px;
-  }}
-  .chk-item input {{ margin-top: 4px; width: 16px; height: 16px; cursor: pointer; }}
-  .chk-item label {{ cursor: pointer; }}
-
-  .rel-grid {{ display: grid; grid-template-columns: 1fr; gap: 14px; }}
-  .rel-card {{
-    background: var(--soft-bg);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 14px 16px;
-  }}
-  .rel-head {{
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-  }}
-  .rel-pillars {{
-    font-size: 13px;
-    font-weight: 700;
-    padding: 2px 9px;
-    background: #f2ece0;
-    color: #5c3a1e;
-    border-radius: 6px;
-  }}
-  .rel-cols {{
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 12px;
-    margin-bottom: 10px;
-  }}
-  .rel-col ul {{ margin: 0; padding-left: 18px; font-size: 13.5px; }}
-  .rel-col li {{ margin-bottom: 4px; }}
-  .rel-adv {{ margin: 0; font-size: 13.5px; padding-top: 8px; border-top: 1px dashed var(--line); }}
-
-  .rem-grid {{
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 12px;
-  }}
-  .rem-box {{
-    background: var(--soft-bg);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 12px 14px;
-  }}
-  .rem-box ul {{ margin: 0; padding-left: 18px; font-size: 13.5px; }}
-  .rem-box li {{ margin-bottom: 5px; }}
-
-  .footer {{
-    color: var(--muted);
-    font-size: 12.5px;
-    padding: 8px 4px 0;
-    line-height: 1.65;
-  }}
   @media print {{
     body {{ background: #fff; padding: 0; }}
-    .toolbar, .skip-link {{ display: none; }}
-    .card {{ box-shadow: none; break-inside: avoid; }}
+    .tab-bar, .hh-tools, .skip-link {{ display: none !important; }}
+    .tab-panel {{ display: block !important; }}
+    .panel-card {{ box-shadow: none; break-inside: avoid; }}
   }}
 </style>
 </head>
@@ -1145,180 +1112,117 @@ def build_html(
 <a class="skip-link" href="#main-content">跳到报告正文</a>
 <div class="wrap">
 
-  <div class="toolbar" role="region" aria-label="页面导航与显示工具">
-    <nav class="toc-nav" aria-label="报告目录">{nav_html}</nav>
-    <div class="tool-btns">
-      <button type="button" class="tool-btn" id="btn-hc" aria-pressed="false">大字高对比度</button>
-      <button type="button" class="tool-btn" id="btn-copy">一键复制纯文本</button>
-      <button type="button" class="tool-btn" id="btn-print">打印 / 存PDF</button>
-      <span class="copy-status" id="copy-status" aria-live="polite"></span>
+  <header class="hero-header">
+    <div class="hh-top">
+      <div class="hh-title">
+        <h1>{page_title_prefix} · {_esc(name)}（{sex_str}）</h1>
+        <div class="hh-sub">{_esc(solar_in_str)} · {_esc(loc_str)} · 生成于 {_esc(gen_time)}</div>
+      </div>
+      <div class="hh-tools">
+        <button type="button" class="util-btn" id="btn-dark" aria-pressed="false">深色模式</button>
+        <button type="button" class="util-btn" id="btn-copy">一键复制纯文本</button>
+        <button type="button" class="util-btn" id="btn-print">打印 / PDF</button>
+        <span class="copy-msg" id="copy-status" aria-live="polite"></span>
+      </div>
     </div>
-  </div>
+    <div class="seal-row" aria-label="四柱八字">{seal_pills}</div>
+  </header>
+
+  {dst_banner}
 
   <main id="main-content">
-  <section class="card" id="sec-meta" aria-labelledby="h-main">
-    <div class="header-top">
-      <h1 id="h-main">{page_title_prefix} · {_esc(name)}（{sex_str}）</h1>
-      <span class="subtitle">生成时间 {_esc(gen_time)} · 口径：{_esc(sect_str)}</span>
-    </div>
-
-    {dst_banner}
-
-    <div class="meta-grid">
-      <div class="meta-item"><span class="meta-label">输入时间</span>{_esc(solar_in_str)}</div>
-      <div class="meta-item"><span class="meta-label">对应农历</span>{_esc(lunar.toString())}（生肖{_esc(lunar.getYearShengXiao())}）</div>
-      <div class="meta-item"><span class="meta-label">出生地/经度</span>{_esc(loc_str)}</div>
-      <div class="meta-item"><span class="meta-label">起运与交运</span>{_esc(qiyun_str)}</div>
-      <div class="meta-item"><span class="meta-label">胎元/命宫/身宫</span>{_esc(ec.getTaiYuan())} / {_esc(ec.getMingGong())} / {_esc(ec.getShenGong())}</div>
-      <div class="meta-item"><span class="meta-label">日主与坐支</span>{_esc(rigan)}（{_esc(WX_GAN[rigan])}）生于{_esc(sizhu_month(zhis[1]))}月 · 坐支{_esc(changsheng(rigan, zhis[2]))}</div>
-    </div>
-
-    <ul class="note-list">{notes_html}</ul>
-
-    <div class="tiaohou-box {th_priority_cls}"><strong>调候提示：</strong>{_esc(tiaohou["note"])}</div>
-
-    <div class="ss-wrap"><span class="meta-label">常用神煞（辅助）：</span>{ss_html}</div>
-    <p class="ss-note">注：{_esc(SHENSHA_NOTE)}</p>
-
-    <div class="metrics-grid">
-      <div class="panel">
-        <div class="panel-title">
-          <span>双向旺衰量化（启发式参考，非定论）</span>
-          <span class="{verdict_cls}">{total:+.1f} · {verdict}</span>
-        </div>
-        <div class="ws-bar-wrap" aria-hidden="true">
-          <div class="ws-zero" style="left:{zero_pct:.1f}%"></div>
-          <div class="ws-marker" style="left:{pct:.1f}%"></div>
-        </div>
-        <div class="ws-scale" aria-hidden="true"><span>偏弱（−60）</span><span>0</span><span>偏旺（+80）</span></div>
-        <ul class="ws-detail">{ws_detail_html}</ul>
-      </div>
-
-      <div class="panel">
-        <div class="panel-title">
-          <span>五行力量（四柱干支本气计数）</span>
-          <span class="muted">共 8 字</span>
-        </div>
-        {"".join(wx_bars)}
-      </div>
-    </div>
-  </section>
-
-  <section class="card" id="sec-pillars" aria-labelledby="h-pillars">
-    <h2 id="h-pillars">表一 · 四柱排盘</h2>
-    <div class="table-wrap">
-      <table>
-        <caption class="sr-only">四柱排盘硬数据表</caption>
-        <thead>
-          <tr>
-            <th scope="col">柱位</th>
-            <th scope="col">干支</th>
-            <th scope="col">天干十神</th>
-            <th scope="col">地支藏干与十神</th>
-            <th scope="col">纳音</th>
-            <th scope="col">星运</th>
-            <th scope="col">空亡</th>
-          </tr>
-        </thead>
-        <tbody>
-          {"".join(pillar_rows)}
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="card" id="sec-dayun" aria-labelledby="h-dayun">
-    <h2 id="h-dayun">表二 · 大运总览（8步）</h2>
-    <div class="table-wrap">
-      <table>
-        <caption class="sr-only">八步大运总览表</caption>
-        <thead>
-          <tr>
-            <th scope="col">步序</th>
-            <th scope="col">交运区间</th>
-            <th scope="col">起运虚岁</th>
-            <th scope="col">大运干支</th>
-            <th scope="col">天干十神</th>
-            <th scope="col">与原局关键冲合信号（按 [极强]/[强]/[辅] 分级）</th>
-          </tr>
-        </thead>
-        <tbody>
-          {"".join(dy_rows)}
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="card" id="sec-liunian" aria-labelledby="h-liunian">
-    <h2 id="h-liunian">表三 · 流年速览（{y_start}–{y_end}）</h2>
-    <div class="table-wrap">
-      <table>
-        <caption class="sr-only">流年作用关系速览表</caption>
-        <thead>
-          <tr>
-            <th scope="col">年份</th>
-            <th scope="col">年龄</th>
-            <th scope="col">当值大运</th>
-            <th scope="col">流年干支</th>
-            <th scope="col">流年十神</th>
-            <th scope="col">冲刑合害 / 岁运并临 / 空亡填实</th>
-          </tr>
-        </thead>
-        <tbody>
-          {"".join(ln_rows)}
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  {soft_html}
-
+    {main_content}
   </main>
 
   <footer class="footer">
-    <strong>数据口径说明：</strong>本页面全部四柱、大运、十神、调候与分级冲刑合害数据由本地引擎 <code>paipan.py</code> 与 <code>liunian.py</code> 直接计算生成（硬排盘，非人工手推）。旺衰量化分数仅作参考，定性总览、分项推断、历史核对与未来预测为综合判断，其中历史核对属事后解读，未来预测附带可证伪反证条件。
+    硬排盘数据由本地引擎 <code>paipan.py</code> 与 <code>liunian.py</code> 实算生成；历史对账属事后核对，未来预测均附带反证条件。
   </footer>
 
 </div>
 <script>
 (function() {{
-  var hcBtn = document.getElementById("btn-hc");
-  if (hcBtn) {{
-    hcBtn.addEventListener("click", function() {{
-      var on = document.body.classList.toggle("hc-mode");
-      hcBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  // 标签页切换（支持键盘左右键与读屏 ARIA 状态同步）
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  function activateTab(btn) {{
+    tabs.forEach(function(t) {{
+      var active = (t === btn);
+      t.setAttribute("aria-selected", active ? "true" : "false");
+      t.classList.toggle("is-active", active);
+      var pid = t.getAttribute("aria-controls");
+      var panel = pid ? document.getElementById(pid) : null;
+      if (panel) {{
+        panel.hidden = !active;
+        panel.classList.toggle("is-active", active);
+      }}
     }});
   }}
+  tabs.forEach(function(btn, idx) {{
+    btn.addEventListener("click", function() {{ activateTab(btn); }});
+    btn.addEventListener("keydown", function(e) {{
+      if (e.key === "ArrowRight") {{ e.preventDefault(); var n = tabs[(idx + 1) % tabs.length]; n.focus(); activateTab(n); }}
+      if (e.key === "ArrowLeft")  {{ e.preventDefault(); var p = tabs[(idx - 1 + tabs.length) % tabs.length]; p.focus(); activateTab(p); }}
+    }});
+  }});
+
+  // 深色模式切换
+  var darkBtn = document.getElementById("btn-dark");
+  if (darkBtn) {{
+    darkBtn.addEventListener("click", function() {{
+      var on = document.body.classList.toggle("dark-mode");
+      darkBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    }});
+  }}
+
+  // 打印
   var printBtn = document.getElementById("btn-print");
   if (printBtn) {{
     printBtn.addEventListener("click", function() {{ window.print(); }});
   }}
+
+  // 防坑清单本地记忆勾选
+  var chks = document.querySelectorAll('input[data-persist]');
+  chks.forEach(function(cb) {{
+    var key = "ziping_" + cb.getAttribute("data-persist");
+    try {{
+      if (localStorage.getItem(key) === "1") cb.checked = true;
+      cb.addEventListener("change", function() {{
+        try {{ localStorage.setItem(key, cb.checked ? "1" : "0"); }} catch (e) {{}}
+      }});
+    }} catch (e) {{}}
+  }});
+
+  // 一键复制全部纯文本（跨所有标签页提取）
   var copyBtn = document.getElementById("btn-copy");
   var statusEl = document.getElementById("copy-status");
   if (copyBtn) {{
     copyBtn.addEventListener("click", function() {{
-      var mainEl = document.getElementById("main-content");
-      var text = mainEl ? mainEl.innerText.replace(/\\n{{3,}}/g, "\\n\\n").trim() : "";
-      if (navigator.clipboard && navigator.clipboard.writeText) {{
-        navigator.clipboard.writeText(text).then(function() {{
-          if (statusEl) statusEl.textContent = "已复制纯文本";
-          setTimeout(function() {{ if (statusEl) statusEl.textContent = ""; }}, 2500);
-        }}, function() {{
-          if (statusEl) statusEl.textContent = "复制失败，请手动全选复制";
+      var panels = document.querySelectorAll(".tab-panel");
+      var parts = [];
+      if (panels.length) {{
+        panels.forEach(function(p) {{
+          var wasHidden = p.hidden;
+          p.hidden = false;
+          parts.push(p.innerText.trim());
+          p.hidden = wasHidden;
         }});
+      }} else {{
+        var mainEl = document.getElementById("main-content");
+        if (mainEl) parts.push(mainEl.innerText.trim());
+      }}
+      var text = parts.join("\\n\\n").replace(/\\n{{3,}}/g, "\\n\\n").trim();
+      function done(msg) {{
+        if (statusEl) statusEl.textContent = msg;
+        setTimeout(function() {{ if (statusEl) statusEl.textContent = ""; }}, 2500);
+      }}
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(text).then(function() {{ done("已复制纯文本"); }}, function() {{ done("复制失败"); }});
       }} else {{
         var ta = document.createElement("textarea");
         ta.value = text;
         document.body.appendChild(ta);
         ta.select();
-        try {{
-          document.execCommand("copy");
-          if (statusEl) statusEl.textContent = "已复制纯文本";
-        }} catch (e) {{
-          if (statusEl) statusEl.textContent = "复制失败，请手动全选复制";
-        }}
+        try {{ document.execCommand("copy"); done("已复制纯文本"); }} catch (e) {{ done("复制失败"); }}
         document.body.removeChild(ta);
-        setTimeout(function() {{ if (statusEl) statusEl.textContent = ""; }}, 2500);
       }}
     }});
   }}
@@ -1342,7 +1246,7 @@ def _parse_years(spec):
 
 
 def main():
-    p = argparse.ArgumentParser(description="子平八字离线单页 HTML 看板与完整报告生成器")
+    p = argparse.ArgumentParser(description="子平八字离线单页 HTML 看板与完整可视化报告生成器")
     p.add_argument("--date", required=True, help="出生日期 YYYY-MM-DD")
     p.add_argument("--time", required=True, help="出生时间 HH:MM")
     p.add_argument("--sex", type=int, required=True, choices=[0, 1], help="性别: 1男 0女")
@@ -1355,7 +1259,7 @@ def main():
     p.add_argument("--sect", type=int, default=1, choices=[1, 2], help="1=子初换日(默认) 2=子正换日")
     p.add_argument("--lunar", action="store_true", help="输入日期为农历")
     p.add_argument("--leap", action="store_true", help="配合 --lunar 使用，表示闰月")
-    p.add_argument("--analysis", default="", help="可选：软判断 JSON 文件路径，用于生成完整可视化报告")
+    p.add_argument("--analysis", default="", help="可选：软判断 JSON 文件路径，用于生成4标签页完整可视化报告")
     p.add_argument("--out", required=True, help="输出 HTML 文件路径")
     args = p.parse_args()
 
@@ -1365,8 +1269,7 @@ def main():
 
     analysis_data = None
     if args.analysis:
-        analysis_path = Path(args.analysis)
-        analysis_data = json.loads(analysis_path.read_text(encoding="utf-8"))
+        analysis_data = json.loads(Path(args.analysis).read_text(encoding="utf-8"))
 
     doc = build_html(
         y, mo, d, hh, mi,
@@ -1378,7 +1281,7 @@ def main():
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(doc, encoding="utf-8")
-    mode = "完整报告" if analysis_data else "硬数据看板"
+    mode = "完整可视化报告" if analysis_data else "硬数据看板"
     print(f"已生成 HTML {mode}: {out_path} ({len(doc.encode('utf-8'))} 字节)")
 
 
