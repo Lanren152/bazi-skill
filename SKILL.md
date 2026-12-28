@@ -132,7 +132,8 @@ python -X utf8 scripts/selftest.py    # 必须退出码 0
 - `data/案例档案.md` — 命盘验证档案模板
 - `data/事件类型验证索引.md` — 事件类型五级验证索引模板
 - `scripts/render_txt.py` — 零 Markdown 纯文本 `.txt` 排盘骨架生成器（复用 `paipan.py` / `liunian.py`）
-- `scripts/render_html.py` — 离线单页 HTML 看板生成器（复用 `paipan.py` / `liunian.py`，零外部依赖）
+- `scripts/render_html.py` — 离线单页 HTML 看板与完整报告生成器（复用 `paipan.py` / `liunian.py`，支持 `--analysis <json>` 注入六大软判断模块，内置无障碍读屏语义、大字高对比度开关与一键复制纯文本，零外部依赖）
+- `references/html_analysis_schema.json` — `render_html.py --analysis` 软判断 JSON 结构模板
 - `scripts/selftest.py` — 验收闸门
 
 ---
@@ -140,12 +141,15 @@ python -X utf8 scripts/selftest.py    # 必须退出码 0
 ## 展示路由规则
 
 - **单点快问**（如只问某一年运势、某个用神、某条校验）：直接文字答复，不生成文件。
-- **完整全盘推演 / 终身流年**：默认先调用 `scripts/render_txt.py` 生成硬数据骨架，再补全定性推断，最终交付一份结构清晰的纯文本 `.txt` 报告（在对话中直接展示/下载，不用 Markdown `#`、表格或反引号，方便跨设备阅读保存）。
-- **可视化三表看板（可选）**：需要直观查看四柱 + 8 步大运 + 多年分级流年徽章时，可调用 `scripts/render_html.py` 生成离线单页 HTML 看板。
+- **完整全盘推演 / 终身流年（纯文本）**：调用 `scripts/render_txt.py` 生成硬数据骨架，补全定性推断后交付结构清晰的纯文本 `.txt` 报告（不用 Markdown `#`、表格或反引号）。
+- **可视化离线 HTML 看板 / 完整报告**：
+  - 仅看四柱 + 8 步大运 + 分级流年徽章：直接调用 `scripts/render_html.py`（不传 `--analysis`）。
+  - 完整可视化报告（硬排盘三表 + 定性总览 + 分项推演收益/代价/触发 + 历史校验对账 + 未来可证伪预测与可勾选防护清单 + 合盘对照 + 日常补益）：按 `references/html_analysis_schema.json` 写出软判断 JSON，再传入 `--analysis <json>` 生成离线单页完整报告。
 
 ```powershell
 python -X utf8 "$HOME\.claude\skills\子平八字\scripts\render_txt.py" --date 1992-05-20 --time 10:30 --place 北京 --sex 1 --name 示例男命 --years 2025-2038 --out report.txt
 python -X utf8 "$HOME\.claude\skills\子平八字\scripts\render_html.py" --date 1992-05-20 --time 10:30 --place 北京 --sex 1 --name 示例男命 --years 2025-2038 --out demo.html
+python -X utf8 "$HOME\.claude\skills\子平八字\scripts\render_html.py" --date 1992-05-20 --time 10:30 --place 北京 --sex 1 --name 示例男命 --years 2025-2038 --analysis analysis.json --out full_report.html
 ```
 
 ---

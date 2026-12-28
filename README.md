@@ -12,8 +12,9 @@
 | `scripts/paipan.py` | 排盘引擎：四柱、大运、十神、藏干、纳音、空亡、胎元/命宫/身宫（历法部分用 `lunar_python`）；自实现神煞、十二长生显式表、真太阳时（含 1986–1991 夏令时告警）、时段跨时辰扫描、双向旺衰量化、调候提示 |
 | `scripts/liunian.py` | 流年作用关系：岁运并临、天克地冲、空亡填实/冲空、三会/三合/三刑/伏吟/自刑，按 `[极强]/[强]/[辅]` 分级 |
 | `scripts/render_txt.py` | 纯文本排盘骨架报告生成器 |
-| `scripts/render_html.py` | 离线单页 HTML 三表看板生成器（零外部依赖） |
-| `scripts/selftest.py` | 验收闸门：改了 `scripts/` 必须跑，退出码 0 才可用 |
+| `scripts/render_html.py` | 离线单页 HTML 看板与完整报告生成器（零外部依赖）：不传 `--analysis` 出硬数据三表看板；传 `--analysis <json>` 拼出硬排盘三表 + 六大软判断板块的完整报告，内置目录跳转、表格语义、「大字高对比度」开关、「一键复制纯文本」与「打印/存PDF」 |
+| `references/html_analysis_schema.json` | `render_html.py --analysis` 的软判断 JSON 结构模板（定性总览、分项推演、历史校验、预测与防护清单、合盘对照、日常补益） |
+| `scripts/selftest.py` | 验收闸门：13 组自检，改了 `scripts/` 必须跑，退出码 0 才可用 |
 | `references/规则手册.md` | 干支、合冲刑害、十神、长生、神煞等硬规则与查表 |
 | `references/判断方法论.md` | 旺衰、格局、用神、调候、应期与「事件类型优先」核对路径 |
 | `references/已知坑.md` | 实际排错记录（阴干长生、神煞两套查法、真太阳时抵消等） |
@@ -42,6 +43,12 @@ python -X utf8 scripts/paipan.py --date 1995-08-12 --time-range 13:00-14:00 --pl
 ```powershell
 python -X utf8 scripts/render_txt.py  --date 1992-05-20 --time 10:30 --place 北京 --sex 1 --name 示例男命 --years 2025-2038 --out report.txt
 python -X utf8 scripts/render_html.py --date 1992-05-20 --time 10:30 --place 北京 --sex 1 --name 示例男命 --years 2025-2038 --out demo.html
+```
+
+完整可视化报告：按 `references/html_analysis_schema.json` 写好软判断 JSON，再传给 `--analysis`：
+
+```powershell
+python -X utf8 scripts/render_html.py --date 1992-05-20 --time 10:30 --place 北京 --sex 1 --name 示例男命 --years 2025-2038 --analysis analysis.json --out report.html
 ```
 
 参数要点：`sex` 1 男 / 0 女；`place` 自动查内置城市经度，`--lon` 显式覆盖；`sect` 1 子初换日（默认）/ 2 子正换日；`tz` 标准时区默认 8.0；`dst` 夏令时；`--lunar` / `--leap` 农历与闰月。`sxtwl` 在 Python 3.12 没有 wheel，别试。

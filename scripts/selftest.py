@@ -316,11 +316,24 @@ check("冲空检出 (申酉空遇卯冲酉)", any("冲空" in x for x in r_xk_cl
 
 
 # ── 12. render_html.build_html() ─────────────────────────────────
-print("\n[12] render_html.build_html() 离线看板检验")
+print("\n[12] render_html.build_html() 离线看板与完整报告检验")
 html_doc = build_html(1990, 6, 15, 10, 30, sex=1, place="北京", name="测试男命", years=(2025, 2027), dst=False)
 check("HTML 不含任何外部 http/https 链接", "http://" not in html_doc and "https://" not in html_doc)
-check("HTML 包含三张核心表 + 调候 + 夏令时告警 + 分级徽章",
-      all(tok in html_doc for tok in ("表一 · 四柱排盘", "表二 · 大运总览", "表三 · 流年速览", "调候提示", "夏令时告警", "阴干羊刃")))
+check("HTML 包含三张核心表 + 调候 + 夏令时告警 + 分级徽章 + 无障碍工具栏",
+      all(tok in html_doc for tok in ("表一 · 四柱排盘", "表二 · 大运总览", "表三 · 流年速览", "调候提示", "夏令时告警", "阴干羊刃", "大字高对比度", "一键复制纯文本")))
+
+sample_analysis = {
+    "summary": {"headline": "测试总论", "strength": "中和偏弱", "pattern": "偏财格", "favorable": ["火"], "unfavorable": ["水"], "points": ["要点一"]},
+    "dimensions": [{"title": "性格与天赋", "basis": "食伤生财", "plain": "大白话测试", "gain": "上手快", "risk": "易急躁", "trigger": "金水旺年"}],
+    "validations": [{"year": "2025", "pillar": "戊申 / 乙巳", "signal": "天克地冲", "event_type": "职业", "actual": "测试事件", "accuracy": "类型命中", "note": "事后核对"}],
+    "forecasts": [{"year": "2027 丁未", "title": "推进年", "level": "推进利好", "main_type": "婚恋", "nature": "合配偶宫", "candidates": "结婚 > 搬迁", "confidence": "高", "falsification": "无动作则失准", "checklist": ["留足现金流"]}],
+    "relations": [{"person": "伴侣测试", "pillars": "戊寅 庚申 癸丑 ?", "synergy": ["戊癸合"], "friction": ["丑午害"], "advice": "明确分工"}],
+    "remedies": [{"category": "日常补益", "items": ["多晒太阳"]}],
+}
+full_html = build_html(1990, 6, 15, 10, 30, sex=1, place="北京", name="测试男命", years=(2025, 2027), dst=False, analysis=sample_analysis)
+check("完整报告 HTML 零外链且包含六大软判断板块与勾选清单",
+      ("http://" not in full_html and "https://" not in full_html)
+      and all(tok in full_html for tok in ("子平八字完整报告", "定性总览", "分项推演", "历史事件校验对账", "未来可证伪预测与防护清单", "合盘与家人对照", "日常补益与趋避落地", 'type="checkbox"')))
 
 
 # ── 13. render_txt.build_txt() ───────────────────────────────────
